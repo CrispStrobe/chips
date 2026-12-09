@@ -165,12 +165,21 @@ typedef struct {
     uint8_t rom_os[0x4000];
     uint8_t rom_basic[0x4000];
     uint8_t rom_amsdos[0x4000];
+    // Brickwright: optional upper ROMs in slots 0..15. A slot whose bit is
+    // set in rom_upper_mask maps its own ROM; any other slot keeps the
+    // classic selection (7 = AMSDOS, everything else = BASIC), which is what
+    // an empty slot shows on real hardware.
+    uint16_t rom_upper_mask;
+    uint8_t rom_upper[16][0x4000];
     alignas(64) uint8_t fb[AM40010_FRAMEBUFFER_SIZE_BYTES];
     fdd_t fdd;
 } cpc_t;
 
 // initialize a new CPC instance
 void cpc_init(cpc_t* cpc, const cpc_desc_t* desc);
+// Brickwright: install (data != 0) or remove (data == 0) the upper ROM in
+// slot 0..15; takes effect immediately
+void cpc_set_upper_rom(cpc_t* cpc, int slot, const uint8_t* data);
 // discard a CPC instance
 void cpc_discard(cpc_t* cpc);
 // reset a CPC instance
@@ -539,6 +548,20 @@ static const int _cpc_ram_config[8][4] = {
     { 0, 7, 2, 3 }
 };
 
+void cpc_set_upper_rom(cpc_t* sys, int slot, const uint8_t* data) {
+    CHIPS_ASSERT(sys && sys->valid);
+    if (slot < 0 || slot > 15) {
+        return;
+    }
+    if (data) {
+        memcpy(sys->rom_upper[slot], data, 0x4000);
+        sys->rom_upper_mask |= (uint16_t)(1u << slot);
+    } else {
+        sys->rom_upper_mask &= (uint16_t)~(1u << slot);
+    }
+    _cpc_bankswitch(sys->ga.ram_config, sys->ga.regs.config, sys->ga.rom_select, sys);
+}
+
 // memory bankswitch callback, invoked by gate array (am40010)
 static void _cpc_bankswitch(uint8_t ram_config, uint8_t rom_enable, uint8_t rom_select, void* user_data) {
     cpc_t* sys = (cpc_t*) user_data;
@@ -549,6 +572,9 @@ static void _cpc_bankswitch(uint8_t ram_config, uint8_t rom_enable, uint8_t rom_
         ram_config_index = ram_config & 7;
         rom0_ptr = sys->rom_os;
         rom1_ptr = (rom_select == 7) ? sys->rom_amsdos : sys->rom_basic;
+        if (rom_select < 16 && (sys->rom_upper_mask & (1u << rom_select))) {
+            rom1_ptr = sys->rom_upper[rom_select];
+        }
     } else {
         ram_config_index = 0;
         rom0_ptr = sys->rom_os;

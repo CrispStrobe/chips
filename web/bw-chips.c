@@ -109,6 +109,10 @@
             BASIC must be waiting at the Ready prompt.
         int  bw_cpc_insert_disc(bw_t* h, const uint8_t* dsk, int size)  // .DSK
         void bw_cpc_remove_disc(bw_t* h)
+        int  bw_cpc_set_upper_rom(bw_t* h, int slot, const uint8_t* rom, int size)
+            Installs a 16 KiB upper ROM in slot 0..15 (size 0 removes it).
+            Installed slots map their own ROM; others keep the classic
+            selection (7 = AMSDOS, otherwise BASIC). Needs a CPC 6128.
 
     Audio (mono float samples in -1..+1)
         float* bw_audio_ptr(bw_t* h)
@@ -468,6 +472,13 @@ API int bw_cpc_insert_disc(bw_t* h, const uint8_t* dsk, int size) {
     return cpc_insert_disc(&h->sys.cpc, (chips_range_t){ (void*)dsk, (size_t)size }) ? 1 : 0;
 }
 API void bw_cpc_remove_disc(bw_t* h) { if (h->is_cpc) cpc_remove_disc(&h->sys.cpc); }
+API int bw_cpc_set_upper_rom(bw_t* h, int slot, const uint8_t* data, int size) {
+    if (!h->is_cpc || slot < 0 || slot > 15) return 0;
+    if (!data || size == 0) { cpc_set_upper_rom(&h->sys.cpc, slot, 0); return 1; }
+    if (size != 0x4000) return 0;
+    cpc_set_upper_rom(&h->sys.cpc, slot, data);
+    return 1;
+}
 
 /*-- audio -------------------------------------------------------------------*/
 API float* bw_audio_ptr(bw_t* h) { return h->audio; }
