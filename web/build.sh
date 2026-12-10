@@ -55,6 +55,8 @@ manifest = {
     "local_patches": [
         "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
         "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",
+        "chips/z80.h: Q latch for SCF/CCF X/Y, repeating block-instruction flags (SingleStepTests z80 v1 1604/1604)",
+        "chips/m6502.h: SHA/SHX/SHY/TAS base-address high byte and page-cross address corruption (SingleStepTests 6502 v1)",
     ],
 }
 json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=2)

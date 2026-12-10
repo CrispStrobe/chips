@@ -538,7 +538,7 @@ LDIR:
     - { type: mread, ab: "cpu->hl++", dst: $DLATCH }
     - { type: mwrite, ab: "cpu->de++", db: $DLATCH }
     - { type: generic, tcycles: 2, action: "if(!_z80_ldi_ldd(cpu,$DLATCH)){_goto($NEXTSTEP+5);}"}
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;" }
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_block_rep_flags(cpu);" }
 
 LDDR:
   prefix: ed
@@ -547,7 +547,7 @@ LDDR:
     - { type: mread, ab: "cpu->hl--", dst: $DLATCH }
     - { type: mwrite, ab: "cpu->de--", db: $DLATCH }
     - { type: generic, tcycles: 2, action: "if(!_z80_ldi_ldd(cpu,$DLATCH)){_goto($NEXTSTEP+5);}"}
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;" }
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_block_rep_flags(cpu);" }
 
 CPI:
   prefix: ed
@@ -569,7 +569,7 @@ CPIR:
   mcycles:
     - { type: mread, ab: "cpu->hl++", dst: $DLATCH }
     - { type: generic, tcycles: 5, action: "$WZ++;if(!_z80_cpi_cpd(cpu,$DLATCH)){_goto($NEXTSTEP+5);}"}
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC"}
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_block_rep_flags(cpu)"}
 
 CPDR:
   prefix: ed
@@ -577,7 +577,7 @@ CPDR:
   mcycles:
     - { type: mread, ab: "cpu->hl--", dst: $DLATCH }
     - { type: generic, tcycles: 5, action: "$WZ--;if(!_z80_cpi_cpd(cpu,$DLATCH)){_goto($NEXTSTEP+5);}"}
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC"}
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_block_rep_flags(cpu)"}
 
 INI:
   prefix: ed
@@ -602,7 +602,7 @@ INIR:
     - { type: generic, tcycles: 1 }
     - { type: ioread, ab: $BC, dst: $DLATCH, action: "$WZ=$BC+1;$B--;" }
     - { type: mwrite, ab: "cpu->hl++", db: $DLATCH, action: "if (!_z80_ini_ind(cpu,$DLATCH,$C+1)){_goto($NEXTSTEP+5);}" }
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC"}
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_ioblock_rep_flags(cpu,$DLATCH)"}
 
 INDR:
   prefix: ed
@@ -611,7 +611,7 @@ INDR:
     - { type: generic, tcycles: 1 }
     - { type: ioread, ab: $BC, dst: $DLATCH, action: "$WZ=$BC-1;$B--;" }
     - { type: mwrite, ab: "cpu->hl--", db: $DLATCH, action: "if (!_z80_ini_ind(cpu,$DLATCH,$C-1)){_goto($NEXTSTEP+5);}" }
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC"}
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_ioblock_rep_flags(cpu,$DLATCH)"}
 
 OUTI:
   prefix: ed
@@ -636,7 +636,7 @@ OTIR:
     - { type: generic, tcycles: 1 }
     - { type: mread, ab: "cpu->hl++", dst: $DLATCH, action: "$B--" }
     - { type: iowrite, ab: $BC, db: $DLATCH, action: "$WZ=$BC+1;if(!_z80_outi_outd(cpu,$DLATCH)){_goto($NEXTSTEP+5);}"}
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC"}
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_ioblock_rep_flags(cpu,$DLATCH)"}
 
 OTDR:
   prefix: ed
@@ -645,7 +645,7 @@ OTDR:
     - { type: generic, tcycles: 1 }
     - { type: mread, ab: "cpu->hl--", dst: $DLATCH, action: "$B--" }
     - { type: iowrite, ab: $BC, db: $DLATCH, action: "$WZ=$BC-1;if(!_z80_outi_outd(cpu,$DLATCH)){_goto($NEXTSTEP+5);}"}
-    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC"}
+    - { type: generic, tcycles: 5, action: "$WZ=--$PC;--$PC;_z80_ioblock_rep_flags(cpu,$DLATCH)"}
 
 #== CB prefix block ============================================================
 
