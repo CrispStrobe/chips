@@ -4,7 +4,8 @@
 
     Written for Brickwright. This file is an addition to the chips sources
     and is distributed under the same zlib licence (see ../LICENSE).
-    Upstream chips sources are used unmodified.
+    Upstream chips sources are used unmodified except for the local changes
+    listed in web/NOTICE.
 
     NO ROM IMAGES ARE INCLUDED. All system ROMs are passed in at runtime.
 
