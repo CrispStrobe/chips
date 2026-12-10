@@ -395,6 +395,8 @@ static uint64_t _cpc_tick(cpc_t* sys, uint64_t cpu_pins) {
             uint64_t ppi_pins = (cpu_pins & Z80_PIN_MASK & ~(I8255_PC_PINS|I8255_A1|I8255_A0)) | I8255_CS;
             if (cpu_pins & Z80_A9) { ppi_pins |= I8255_A1; }
             if (cpu_pins & Z80_A8) { ppi_pins |= I8255_A0; }
+            // PPI port A input with the PSG bus inactive: the lines float high
+            I8255_SET_PA(ppi_pins, 0xFF);
             if ((sys->ppi.pins & (I8255_PC7|I8255_PC6)) != 0) {
                 uint64_t ay_pins = 0;
                 if (sys->ppi.pins & I8255_PC7) { ay_pins |= AY38910_BDIR; }

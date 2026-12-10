@@ -54,6 +54,7 @@ manifest = {
     "files": files,
     "local_patches": [
         "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
+        "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",
     ],
 }
 json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=2)

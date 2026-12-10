@@ -6,7 +6,7 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-10T08:26:12+00:00",
+  "build_date": "2026-12-10T12:28:21+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "files": {
     "bw-chips.mjs": {
@@ -14,8 +14,8 @@
       "size": 13121
     },
     "bw-chips.wasm": {
-      "sha256": "f8c2ec983a4b767df067aa0764ebc2aa9ec09da6a04bd7763bae2d38189abd2b",
-      "size": 171771
+      "sha256": "8b1d975f83b1f0b980dedbe54987312a7b69893e31a86fe637b53cbf4af9bb38",
+      "size": 171785
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
@@ -27,6 +27,7 @@
     }
   },
   "local_patches": [
-    "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)"
+    "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
+    "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive"
   ]
 }
