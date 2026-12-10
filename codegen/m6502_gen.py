@@ -638,6 +638,14 @@ def x_ane(o):
     u_cmt(o,'ANE')
     o.t('c->A=(c->A|0xEE)&c->X&_GD();_NZ(c->A);')
 
+
+#-------------------------------------------------------------------------------
+def sh_store(o, val):
+    # the unstable SHA/SHX/SHY/SHS (TAS) store, as the NMOS silicon does it
+    # (SingleStepTests 6502 v1): the value is REG & (H+1) with H the high byte of
+    # the BASE address (before indexing), and when indexing crosses a page the
+    # value also replaces the high byte of the address written to.
+    o.ta('{const uint8_t v=%s&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}' % val)
 #-------------------------------------------------------------------------------
 def x_sha(o):
     # undocumented SHA
@@ -645,7 +653,7 @@ def x_sha(o):
     #  the operand +1 in memory
     #
     u_cmt(o,'SHA')
-    o.ta('_SD(c->A&c->X&(uint8_t)((_GA()>>8)+1));_WR();')
+    sh_store(o, 'c->A&c->X')
 
 #-------------------------------------------------------------------------------
 def x_shx(o):
@@ -654,7 +662,7 @@ def x_shx(o):
     # argument + 1. Store the result in memory.
     #
     u_cmt(o, 'SHX')
-    o.ta('_SD(c->X&(uint8_t)((_GA()>>8)+1));_WR();')
+    sh_store(o, 'c->X')
 
 #-------------------------------------------------------------------------------
 def x_shy(o):
@@ -663,7 +671,7 @@ def x_shy(o):
     # argument + 1. Store the result in memory.
     #
     u_cmt(o, 'SHY')
-    o.ta('_SD(c->Y&(uint8_t)((_GA()>>8)+1));_WR();')
+    sh_store(o, 'c->Y')
 
 #-------------------------------------------------------------------------------
 def x_shs(o):
@@ -673,7 +681,8 @@ def x_shs(o):
     # argument + 1. Store result in memory.
     #
     u_cmt(o, 'SHS')
-    o.ta('c->S=c->A&c->X;_SD(c->S&(uint8_t)((_GA()>>8)+1));_WR();')
+    o.ta('c->S=c->A&c->X;')
+    sh_store(o, 'c->S')
 
 #-------------------------------------------------------------------------------
 def x_anc(o):
