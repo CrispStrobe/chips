@@ -397,15 +397,24 @@ API void bw_key_down(bw_t* h, int key) {
 API void bw_key_up(bw_t* h, int key) {
     if (h->is_cpc) cpc_key_up(&h->sys.cpc, key); else c64_key_up(&h->sys.c64, key);
 }
+// Joystick state, bits: 0 up, 1 down, 2 left, 3 right, 4 fire (CPC: the
+// first joystick only; C64: mask1 is port 1, mask2 port 2). The state
+// reaches the machine directly (CPC: keyboard line 9 through the PSG port;
+// C64: CIA-1 ports). The keyboard-joystick emulation is not switched on:
+// on the CPC it would turn SPACE and the cursor keys into joystick input.
 API void bw_joystick(bw_t* h, int mask1, int mask2) {
     if (h->is_cpc) {
-        if (cpc_joystick_type(&h->sys.cpc) == CPC_JOYSTICK_NONE) {
-            cpc_set_joystick_type(&h->sys.cpc, CPC_JOYSTICK_DIGITAL);
-        }
         cpc_joystick(&h->sys.cpc, (uint8_t)mask1);
     } else {
         c64_joystick(&h->sys.c64, (uint8_t)mask1, (uint8_t)mask2);
     }
+}
+// C64 RESTORE key (wired to the NMI line, not to the keyboard matrix):
+// down != 0 presses it, 0 releases it. Same as bw_key_down/up(0xFF).
+API void bw_c64_restore(bw_t* h, int down) {
+    if (h->is_cpc) return;
+    if (down) c64_key_down(&h->sys.c64, C64_KEY_RESTORE);
+    else c64_key_up(&h->sys.c64, C64_KEY_RESTORE);
 }
 API int bw_kbd_scan(bw_t* h, int mask) {
     if (h->is_cpc) return kbd_test_lines(&h->sys.cpc.kbd, (uint16_t)mask);
@@ -478,6 +487,72 @@ API int bw_cpc_set_upper_rom(bw_t* h, int slot, const uint8_t* data, int size) {
     if (size != 0x4000) return 0;
     cpc_set_upper_rom(&h->sys.cpc, slot, data);
     return 1;
+}
+
+/*-- device state (read-only snapshot for tests) -----------------------------
+    bw_dev_state(h, dst, max) writes at most `max` bytes and returns the
+    number written (CPC 64, C64 96). Layout:
+    CPC:  0..17 CRTC R0..R17, 18 CRTC selected register,
+          20 gate array config (mode bits 0-1, LROMEN bit 2, HROMEN bit 3),
+          21 border, 22..37 ink 0..15 (hardware colour numbers), 38 selected pen,
+          39 upper ROM select, 40 RAM config,
+          41..43 PPI port A/B/C output latches, 44 PPI control,
+          48..63 PSG R0..R15
+    C64:  0..46 VIC-II registers $D000..$D02E (as stored),
+          48 CPU port ($01), 49 VIC bank (0..3, from CIA-2 port A),
+          50..60 CIA-1: PA, DDRA, PB, DDRB, TA latch lo/hi, TB latch lo/hi,
+                 CRA, CRB, interrupt mask
+          61..71 CIA-2 likewise
+          72..86 SID voice 1..3: freq lo/hi, pulse width lo/hi, control
+          87..92 SID filter cutoff lo/hi, resonance, voice routing, mode, volume
+*/
+API int bw_dev_state(bw_t* h, uint8_t* dst, int max) {
+    uint8_t b[96];
+    memset(b, 0, sizeof(b));
+    int n;
+    if (h->is_cpc) {
+        const cpc_t* s = &h->sys.cpc;
+        for (int i = 0; i < 18; i++) b[i] = s->crtc.reg[i];
+        b[18] = s->crtc.sel;
+        b[20] = s->ga.regs.config;
+        b[21] = s->ga.regs.border;
+        for (int i = 0; i < 16; i++) b[22 + i] = s->ga.regs.ink[i];
+        b[38] = s->ga.regs.inksel;
+        b[39] = s->ga.rom_select;
+        b[40] = s->ga.ram_config;
+        b[41] = s->ppi.pa.outp; b[42] = s->ppi.pb.outp; b[43] = s->ppi.pc.outp;
+        b[44] = s->ppi.control;
+        for (int i = 0; i < 16; i++) b[48 + i] = s->psg.reg[i];
+        n = 64;
+    } else {
+        const c64_t* s = &h->sys.c64;
+        for (int i = 0; i < 47; i++) b[i] = s->vic.reg.regs[i];
+        b[48] = s->cpu_port;
+        b[49] = (uint8_t)(s->vic_bank_select >> 14);
+        const m6526_t* cia[2] = { &s->cia_1, &s->cia_2 };
+        for (int c = 0; c < 2; c++) {
+            uint8_t* o = b + 50 + 11 * c;
+            o[0] = cia[c]->pa.reg; o[1] = cia[c]->pa.ddr;
+            o[2] = cia[c]->pb.reg; o[3] = cia[c]->pb.ddr;
+            o[4] = (uint8_t)cia[c]->ta.latch; o[5] = (uint8_t)(cia[c]->ta.latch >> 8);
+            o[6] = (uint8_t)cia[c]->tb.latch; o[7] = (uint8_t)(cia[c]->tb.latch >> 8);
+            o[8] = cia[c]->ta.cr; o[9] = cia[c]->tb.cr;
+            o[10] = cia[c]->intr.imr;
+        }
+        for (int v = 0; v < 3; v++) {
+            uint8_t* o = b + 72 + 5 * v;
+            o[0] = (uint8_t)s->sid.voice[v].freq; o[1] = (uint8_t)(s->sid.voice[v].freq >> 8);
+            o[2] = (uint8_t)s->sid.voice[v].pulse_width; o[3] = (uint8_t)(s->sid.voice[v].pulse_width >> 8);
+            o[4] = s->sid.voice[v].ctrl;
+        }
+        b[87] = (uint8_t)s->sid.filter.cutoff; b[88] = (uint8_t)(s->sid.filter.cutoff >> 8);
+        b[89] = s->sid.filter.resonance; b[90] = s->sid.filter.voices;
+        b[91] = s->sid.filter.mode; b[92] = s->sid.filter.volume;
+        n = 96;
+    }
+    if (n > max) n = max;
+    if (dst && n > 0) memcpy(dst, b, (size_t)n);
+    return n;
 }
 
 /*-- audio -------------------------------------------------------------------*/

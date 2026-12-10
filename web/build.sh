@@ -17,6 +17,7 @@ EXPORTS=(
   bw_cpc_insert_disc bw_cpc_remove_disc bw_cpc_set_upper_rom
   bw_audio_ptr bw_audio_count bw_audio_clear
   bw_cpu_reg bw_cpu_op_pc bw_set_breakpoint bw_step bw_stopped
+  bw_dev_state bw_c64_restore
   malloc free
 )
 EXPORTED_FUNCTIONS="[$(printf '"_%s",' "${EXPORTS[@]}" | sed 's/,$//')]"
@@ -51,6 +52,10 @@ manifest = {
     "build_date": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),
     "emcc_version": ver,
     "files": files,
+    "local_patches": [
+        "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
+        "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",
+    ],
 }
 json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=2)
 print(json.dumps(manifest, indent=2))
