@@ -253,6 +253,7 @@ extern "C" {
 #define C64_SNAPSHOT_VERSION (1)
 
 #define C64_FREQUENCY (985248)              // clock frequency in Hz
+#define C64_TOD_FREQUENCY (50)              // mains frequency driving the CIA TOD pins
 #define C64_MAX_AUDIO_SAMPLES (1024)        // max number of audio samples in internal sample buffer
 #define C64_DEFAULT_AUDIO_SAMPLES (128)     // default number of samples in internal sample buffer
 
@@ -349,6 +350,8 @@ typedef struct {
     c64_joystick_type_t joystick_type;
     bool io_mapped;             // true when D000..DFFF has IO area mapped in
     uint8_t cas_port;           // cassette port, shared with c1530_t if datasette is connected
+    uint32_t tod_ticks;         // CIA TOD pin clock divider (mains frequency)
+    bool tod_pin;               // state of the CIA TOD pins
     uint8_t iec_port;           // IEC serial port, shared with c1541_t if connected
     uint8_t cpu_port;           // last state of CPU port (for memory mapping)
     uint8_t kbd_joy1_mask;      // current joystick-1 state from keyboard-joystick emulation
@@ -646,6 +649,16 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
         const uint8_t pa = ~(sys->kbd_joy2_mask|sys->joy_joy2_mask);
         const uint8_t pb = ~(kbd_scan_columns(&sys->kbd) | sys->kbd_joy1_mask | sys->joy_joy1_mask);
         M6526_SET_PAB(cia1_pins, pa, pb);
+        // both CIA TOD pins are driven by the mains frequency
+        sys->tod_ticks += 2 * C64_TOD_FREQUENCY;
+        if (sys->tod_ticks >= C64_FREQUENCY) {
+            sys->tod_ticks -= C64_FREQUENCY;
+            sys->tod_pin = !sys->tod_pin;
+        }
+        if (sys->tod_pin) {
+            cia1_pins |= M6526_TOD;
+            cia2_pins |= M6526_TOD;
+        }
         if (sys->cas_port & C64_CASPORT_READ) {
             cia1_pins |= M6526_FLAG;
         }
@@ -707,6 +720,11 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
         this goes active during a badline, but is not checked
     */
     {
+        // the light pen input is wired to CIA-1 port B bit 4 (joystick 1 fire,
+        // keyboard matrix column 4)
+        if (0 == (sys->cia_1.pb.pins & (1<<4))) {
+            vic_pins |= M6569_LP;
+        }
         vic_pins = m6569_tick(&sys->vic, vic_pins);
         pins |= (vic_pins & (M6502_IRQ|M6502_RDY|M6510_AEC));
         if ((vic_pins & (M6569_CS|M6569_RW)) == (M6569_CS|M6569_RW)) {

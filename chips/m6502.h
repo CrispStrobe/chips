@@ -334,6 +334,8 @@ typedef struct {
     uint16_t irq_pip;
     uint32_t nmi_pip;   /* must be wider to prevent nmi being shifted out for a long instruction */
     uint8_t brk_flags;  /* M6502_BRK_* */
+    bool rdy_stall;     /* the CPU is halted by RDY in this read cycle */
+    uint8_t rdy_hist;   /* bit n: the CPU was halted by RDY before the n+1-th last executed cycle */
     uint8_t bcd_enabled;
     /* 6510 IO port state */
     void* user_data;
@@ -708,6 +710,22 @@ void m6502_snapshot_onload(m6502_t* snapshot, m6502_t* sys) {
 /* set N and Z flags depending on value */
 #define _NZ(v) c->P=((c->P&~(M6502_NF|M6502_ZF))|((v&0xFF)?(v&M6502_NF):M6502_ZF))
 
+/* 'magic constants' of the unstable ANE (XAA) and LXA (LAX #imm) opcodes:
+   chip- and temperature-dependent on real 6502/6510s. The defaults are the
+   values the analysed C64 software needs (VICE testprogs CPU/ane and CPU/lax):
+   ANE $EF, or $EE when the operand read follows a RDY stall, LXA $EE.
+   (SingleStepTests 6502 v1 was recorded with $EE for both.)
+*/
+#ifndef M6502_ANE_MAGIC
+#define M6502_ANE_MAGIC (0xEF)
+#endif
+#ifndef M6502_ANE_MAGIC_RDY
+#define M6502_ANE_MAGIC_RDY (0xEE)
+#endif
+#ifndef M6502_LXA_MAGIC
+#define M6502_LXA_MAGIC (0xEE)
+#endif
+
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable:4244)   /* conversion from 'uint16_t' to 'uint8_t', possible loss of data */
@@ -728,6 +746,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
 
         // RDY pin is only checked during read cycles
         if ((pins & (M6502_RW|M6502_RDY)) == (M6502_RW|M6502_RDY)) {
+            c->rdy_stall = true;
             M6510_SET_PORT(pins, c->io_pins);
             c->PINS = pins;
             c->irq_pip <<= 1;
@@ -773,6 +792,10 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
             }
         }
     }
+    // remember whether RDY halted the CPU before the last executed cycles
+    // (the unstable SHA/SHX/SHY/TAS store depends on it)
+    c->rdy_hist = (uint8_t)((c->rdy_hist << 1) | (c->rdy_stall ? 1 : 0));
+    c->rdy_stall = false;
     // reads are default, writes are special
     _RD();
     switch (c->IR++) {
@@ -2030,7 +2053,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x8A<<3)|7: assert(false);break;
     /* ANE # (undoc) */
         case (0x8B<<3)|0: _SA(c->PC++);break;
-        case (0x8B<<3)|1: c->A=(c->A|0xEE)&c->X&_GD();_NZ(c->A);_FETCH();break;
+        case (0x8B<<3)|1: c->A=(c->A|((c->PINS&M6502_RDY)?M6502_ANE_MAGIC_RDY:M6502_ANE_MAGIC))&c->X&_GD();_NZ(c->A);_FETCH();break;
         case (0x8B<<3)|2: assert(false);break;
         case (0x8B<<3)|3: assert(false);break;
         case (0x8B<<3)|4: assert(false);break;
@@ -2105,7 +2128,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x93<<3)|1: c->AD=_GD();_SA(c->AD);break;
         case (0x93<<3)|2: _SA((c->AD+1)&0xFF);c->AD=_GD();break;
         case (0x93<<3)|3: c->AD|=_GD()<<8;_SA((c->AD&0xFF00)|((c->AD+c->Y)&0xFF));break;
-        case (0x93<<3)|4: _SA(c->AD+c->Y);{const uint8_t v=c->A&c->X&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
+        case (0x93<<3)|4: _SA(c->AD+c->Y);{const uint8_t r=c->A&c->X;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
         case (0x93<<3)|5: _FETCH();break;
         case (0x93<<3)|6: assert(false);break;
         case (0x93<<3)|7: assert(false);break;
@@ -2176,7 +2199,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x9B<<3)|0: _SA(c->PC++);break;
         case (0x9B<<3)|1: _SA(c->PC++);c->AD=_GD();break;
         case (0x9B<<3)|2: c->AD|=_GD()<<8;_SA((c->AD&0xFF00)|((c->AD+c->Y)&0xFF));break;
-        case (0x9B<<3)|3: _SA(c->AD+c->Y);c->S=c->A&c->X;{const uint8_t v=c->S&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
+        case (0x9B<<3)|3: _SA(c->AD+c->Y);c->S=c->A&c->X;{const uint8_t r=c->S;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
         case (0x9B<<3)|4: _FETCH();break;
         case (0x9B<<3)|5: assert(false);break;
         case (0x9B<<3)|6: assert(false);break;
@@ -2185,7 +2208,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x9C<<3)|0: _SA(c->PC++);break;
         case (0x9C<<3)|1: _SA(c->PC++);c->AD=_GD();break;
         case (0x9C<<3)|2: c->AD|=_GD()<<8;_SA((c->AD&0xFF00)|((c->AD+c->X)&0xFF));break;
-        case (0x9C<<3)|3: _SA(c->AD+c->X);{const uint8_t v=c->Y&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
+        case (0x9C<<3)|3: _SA(c->AD+c->X);{const uint8_t r=c->Y;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
         case (0x9C<<3)|4: _FETCH();break;
         case (0x9C<<3)|5: assert(false);break;
         case (0x9C<<3)|6: assert(false);break;
@@ -2203,7 +2226,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x9E<<3)|0: _SA(c->PC++);break;
         case (0x9E<<3)|1: _SA(c->PC++);c->AD=_GD();break;
         case (0x9E<<3)|2: c->AD|=_GD()<<8;_SA((c->AD&0xFF00)|((c->AD+c->Y)&0xFF));break;
-        case (0x9E<<3)|3: _SA(c->AD+c->Y);{const uint8_t v=c->X&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
+        case (0x9E<<3)|3: _SA(c->AD+c->Y);{const uint8_t r=c->X;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
         case (0x9E<<3)|4: _FETCH();break;
         case (0x9E<<3)|5: assert(false);break;
         case (0x9E<<3)|6: assert(false);break;
@@ -2212,7 +2235,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x9F<<3)|0: _SA(c->PC++);break;
         case (0x9F<<3)|1: _SA(c->PC++);c->AD=_GD();break;
         case (0x9F<<3)|2: c->AD|=_GD()<<8;_SA((c->AD&0xFF00)|((c->AD+c->Y)&0xFF));break;
-        case (0x9F<<3)|3: _SA(c->AD+c->Y);{const uint8_t v=c->A&c->X&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
+        case (0x9F<<3)|3: _SA(c->AD+c->Y);{const uint8_t r=c->A&c->X;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}break;
         case (0x9F<<3)|4: _FETCH();break;
         case (0x9F<<3)|5: assert(false);break;
         case (0x9F<<3)|6: assert(false);break;
@@ -2318,7 +2341,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0xAA<<3)|7: assert(false);break;
     /* LXA # (undoc) */
         case (0xAB<<3)|0: _SA(c->PC++);break;
-        case (0xAB<<3)|1: c->A=c->X=(c->A|0xEE)&_GD();_NZ(c->A);_FETCH();break;
+        case (0xAB<<3)|1: c->A=c->X=(c->A|M6502_LXA_MAGIC)&_GD();_NZ(c->A);_FETCH();break;
         case (0xAB<<3)|2: assert(false);break;
         case (0xAB<<3)|3: assert(false);break;
         case (0xAB<<3)|4: assert(false);break;

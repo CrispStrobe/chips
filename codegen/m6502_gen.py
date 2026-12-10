@@ -296,7 +296,10 @@ def x_lxa(o):
     # undocumented LXA
     # and immediate byte with A, then load X with A
     u_cmt(o,'LXA')
-    o.t('c->A=c->X=(c->A|0xEE)&_GD();_NZ(c->A);')
+    # the 'magic constant' (M6502_LXA_MAGIC) is chip-dependent, $EE is the
+    # value that the analysed C64 software (e.g. Wizball) needs
+    # (VICE testprogs CPU/lax/readme.txt)
+    o.t('c->A=c->X=(c->A|M6502_LXA_MAGIC)&_GD();_NZ(c->A);')
 
 #-------------------------------------------------------------------------------
 def i_sta(o):
@@ -636,7 +639,10 @@ def x_arr(o):
 def x_ane(o):
     # undocumented ANE
     u_cmt(o,'ANE')
-    o.t('c->A=(c->A|0xEE)&c->X&_GD();_NZ(c->A);')
+    # the 'magic constant' is chip- and temperature-dependent: $EF in regular
+    # cycles and $EE when the operand read comes right after a RDY stall is
+    # what the analysed C64 software needs (VICE testprogs CPU/ane/readme.txt)
+    o.t('c->A=(c->A|((c->PINS&M6502_RDY)?M6502_ANE_MAGIC_RDY:M6502_ANE_MAGIC))&c->X&_GD();_NZ(c->A);')
 
 
 #-------------------------------------------------------------------------------
@@ -645,7 +651,10 @@ def sh_store(o, val):
     # (SingleStepTests 6502 v1): the value is REG & (H+1) with H the high byte of
     # the BASE address (before indexing), and when indexing crosses a page the
     # value also replaces the high byte of the address written to.
-    o.ta('{const uint8_t v=%s&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}' % val)
+    # When RDY halted the CPU before the second-last cycle (DMA), the
+    # '& (H+1)' term drops off (VICE testprogs CPU/sha, CPU/shs, CPU/shxy).
+    # The address high byte on a page cross keeps the '& (H+1)' form.
+    o.ta('{const uint8_t r=%s;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}' % val)
 #-------------------------------------------------------------------------------
 def x_sha(o):
     # undocumented SHA

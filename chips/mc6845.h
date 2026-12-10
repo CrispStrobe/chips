@@ -261,6 +261,7 @@ typedef struct {
 
     bool hs;                        /* current HSYNC state */
     bool vs;                        /* current VSYNC state */
+    bool lpen;                      /* light pen strobe flag (status register bit 6 on UM6845R) */
     bool h_de;                      /* horizontal display enable */
     bool v_de;                      /* vertical display enable */
     uint64_t pins;                  /* pin state after last tick */
@@ -337,6 +338,7 @@ void mc6845_init(mc6845_t* c, mc6845_type_t type) {
     memset(c, 0, sizeof(mc6845_t));
     c->type = type;
     c->reg[0x1F] = 0xFF;    /* register 31 reads as 0xFF on UM6845R (type 1) */
+    c->lpen = true;         /* the light pen strobe flag is set at power-on (UM6845R) */
 }
 
 /* clear the coincidence circuit flags */
@@ -509,6 +511,10 @@ uint64_t mc6845_iorq(mc6845_t* c, uint64_t pins) {
                 if (_mc6845_rw[c->type][i] & (1<<1)) {
                     val = c->reg[i] & _mc6845_mask[i];
                 }
+                /* reading the light pen registers clears the strobe flag */
+                if ((i == MC6845_LIGHTPENHI) || (i == MC6845_LIGHTPENLO)) {
+                    c->lpen = false;
+                }
                 MC6845_SET_DATA(pins, val);
             }
             else {
@@ -565,12 +571,14 @@ uint64_t mc6845_iorq(mc6845_t* c, uint64_t pins) {
             /* register address selected */
             if (pins & MC6845_RW) {
                 /* on UM6845R and UM6845 read status register
-                   bit 6: LPEN (not implemented)
+                   bit 6: light pen strobe flag (set at power-on, cleared
+                          by reading R16 or R17; no light pen input yet)
                    bit 5: currently in vertical blanking
                 */
                 uint8_t val = 0;
                 if (c->type != MC6845_TYPE_MC6845) {
                     val |= c->v_de ? 0: (1<<5);
+                    val |= c->lpen ? (1<<6) : 0;
                 }
                 MC6845_SET_DATA(pins, val);
             }
