@@ -7,13 +7,15 @@
 // LOADs the next test by calling the BASIC LOAD routine at $E16F. On an error
 // it prints before/after/right register dumps and waits on $FFE4 for a key.
 // So per test: reset, quickload the PRG + RUN, breakpoint on $E16F; reaching
-// it = finished. The result is read from the text screen: any "right" dump
+// it = finished, and a PASS also needs the test's own "- ok" line. Any "right" dump
 // means FAIL; a time-out with an error dump is FAIL, without one TIMEOUT.
 //
 // The test programs are not in this repository (no clear licence): they live
 // in the private CrispStrobe/cpu-test-corpus. Without it this test SKIPs.
 //   CPU_TEST_CORPUS=/path/to/cpu-test-corpus C64_ROMS=/dir/with/{kernal,basic,chargen}.bin \
 //     node web/test-lorenz.mjs [test ...] [--json]
+// LORENZ_FRAMES (default 3000 = 60 s emulated per test; the SHA/SHX/SHY/SHS/LAS
+// tests sweep 2^24 cases and need far more), LORENZ_SCREEN=1 to show every screen.
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,14 +82,15 @@ for (const name of names.filter((n) => !picked.length || picked.includes(n))) {
   }
   const text = screen();
   const failed = /\bright\b/i.test(text) || /\bbefore\b/i.test(text);
-  const verdict = status === 'DONE' && !failed ? 'PASS' : failed ? 'FAIL' : status;
+  // a pass must also have printed its own "- ok" (Lorenz' success line)
+  const verdict = status === 'DONE' && !failed ? (/- ok\b/.test(text) ? 'PASS' : 'NO-OK') : failed ? 'FAIL' : status;
   const r = { test: name, verdict, frames };
-  if (verdict !== 'PASS') r.screen = text.split('\n').filter(Boolean).slice(-8).join(' | ');
+  if (verdict !== 'PASS' || process.env.LORENZ_SCREEN) r.screen = text.split('\n').filter(Boolean).slice(-8).join(' | ');
   results.push(r);
   if (json) console.log(JSON.stringify(r));
   else console.log(`${verdict.padEnd(7)} ${name}${r.screen ? '  ' + r.screen : ''}`);
 }
 const count = (v) => results.filter((r) => r.verdict === v).length;
-const summary = { tests: results.length, pass: count('PASS'), fail: count('FAIL'), timeout: count('TIMEOUT'), loadfail: count('LOADFAIL') };
+const summary = { tests: results.length, pass: count('PASS'), fail: count('FAIL'), timeout: count('TIMEOUT'), noOk: count('NO-OK'), loadfail: count('LOADFAIL') };
 console.log(JSON.stringify({ summary }));
 process.exit(summary.pass === summary.tests ? 0 : 1);
