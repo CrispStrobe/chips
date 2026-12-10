@@ -651,7 +651,10 @@ def sh_store(o, val):
     # (SingleStepTests 6502 v1): the value is REG & (H+1) with H the high byte of
     # the BASE address (before indexing), and when indexing crosses a page the
     # value also replaces the high byte of the address written to.
-    o.ta('{const uint8_t v=%s&(uint8_t)((c->AD>>8)+1);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)((v<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}' % val)
+    # When RDY halted the CPU before the second-last cycle (DMA), the
+    # '& (H+1)' term drops off (VICE testprogs CPU/sha, CPU/shs, CPU/shxy).
+    # The address high byte on a page cross keeps the '& (H+1)' form.
+    o.ta('{const uint8_t r=%s;const uint8_t h=(uint8_t)((c->AD>>8)+1);const uint8_t v=(c->rdy_hist&1)?r:(r&h);uint16_t a=_GA();if((a^c->AD)&0xFF00){a=(uint16_t)(((r&h)<<8)|(a&0xFF));}_SA(a);_SD(v);_WR();}' % val)
 #-------------------------------------------------------------------------------
 def x_sha(o):
     # undocumented SHA

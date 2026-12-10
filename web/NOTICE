@@ -86,7 +86,9 @@ it to CIA-1 port B bit 4. Sprite collisions become visible in $D01E/$D01F
 decoded. Same zlib licence.
 chips/m6502.h (+ codegen/m6502_gen.py): the ANE/LXA 'magic constants' are
 the C64 values ($EF, $EE after a RDY stall; LXA $EE) and can be overridden
-with M6502_ANE_MAGIC / M6502_ANE_MAGIC_RDY / M6502_LXA_MAGIC. Same zlib
+with M6502_ANE_MAGIC / M6502_ANE_MAGIC_RDY / M6502_LXA_MAGIC. SHA/SHX/SHY/
+TAS store the register without the '& (H+1)' when RDY halted the CPU before
+the second-last cycle (VICE testprogs CPU/sha, CPU/shs, CPU/shxy). Same zlib
 licence.
 chips/z80.h (+ codegen/z80_desc.yml): NMOS LD A,I / LD A,R P/V flag reads 0
 when an interrupt is accepted right after the instruction. Same zlib

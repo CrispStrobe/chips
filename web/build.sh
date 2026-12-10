@@ -61,7 +61,7 @@ manifest = {
         "chips/m6526.h: time-of-day clock with alarm, latch, stop/start and AM/PM flip; serial port (SDR, CNT/SP pins, ICR bit 3 timing) (VICE testprogs CIA/tod, CIA/shiftregister)",
         "systems/c64.h: 50 Hz CIA TOD pin input; light pen input from CIA-1 port B bit 4",
         "chips/m6569.h: light pen (LP pin, $D013/$D014 latch, ILP interrupt, 6569 frame re-arm) (VICE testprogs VICII/lp-trigger, lplatency, split-tests/lightpen); sprite collision registers/interrupts become visible one tick after the pixels are decoded (VICII/spritecollisions/*-cycle)",
-        "chips/m6502.h: ANE magic constant $EF ($EE after a RDY stall), LXA $EE, overridable (VICE testprogs CPU/ane, CPU/lax)",
+        "chips/m6502.h: ANE magic constant $EF ($EE after a RDY stall), LXA $EE, overridable (VICE testprogs CPU/ane, CPU/lax); SHA/SHX/SHY/TAS drop the '& (H+1)' when RDY halted the CPU before the second-last cycle (CPU/sha, shs, shxy)",
         "chips/z80.h: NMOS LD A,I / LD A,R P/V=0 when an interrupt is accepted right after (Arnold z80tests/cpu)",
         "chips/mc6845.h: UM6845R status register light pen flag (Arnold crtc/type1ctrl)",
         "systems/cpc.h: PPI port A floats &FF unless the PSG drives it (read mode, chip selected) (Arnold ppi, psg)",
