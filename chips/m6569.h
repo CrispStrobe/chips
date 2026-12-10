@@ -295,6 +295,8 @@ typedef struct {
     uint32_t outp[8];           // current shifter output (bit 31)
     uint32_t outp2[8];          // current shifter output at half frequency (bits 31 and 30)
     uint8_t colors[8][4];       // 0: unused, 1: multicolor0, 2: main color, 3: multicolor
+    uint8_t col_mm[2];          // sprite-sprite collisions of the last 2 ticks (not yet visible)
+    uint8_t col_md[2];          // sprite-data collisions of the last 2 ticks (not yet visible)
 } m6569_sprite_unit_t;
 
 // the m6569 state structure
@@ -1055,8 +1057,7 @@ static inline uint16_t _m6569_sunit_decode(m6569_t* vic, uint8_t hpos) {
             }
         }
         if (collision) {
-            vic->reg.mcm |= (c>>8);
-            vic->reg.int_latch |= M6569_INT_IMMC;
+            su->col_mm[0] |= (uint8_t)(c>>8);
         }
     }
     return c;
@@ -1072,9 +1073,29 @@ static inline uint16_t _m6569_sunit_decode(m6569_t* vic, uint8_t hpos) {
 */
 static inline void _m6569_test_mob_data_col(m6569_t* vic, uint16_t bmc, uint16_t sc) {
     if ((sc & bmc & 0xFF00) != 0) {
-        vic->reg.mcd |= (sc>>8);
+        vic->sunit.col_md[0] |= (uint8_t)(sc>>8);
+    }
+}
+
+/*  Collisions are detected when the pixels leave the output pipeline,
+    which lags behind the pixel decoding here: collisions of the pixels
+    decoded in tick N become visible in the collision registers (and raise
+    the interrupt) at the end of tick N+1 (VICE testprogs
+    VICII/spritecollisions/sprite-*-collision-cycle).
+*/
+static inline void _m6569_update_collisions(m6569_t* vic) {
+    m6569_sprite_unit_t* su = &vic->sunit;
+    if (su->col_mm[1]) {
+        vic->reg.mcm |= su->col_mm[1];
+        vic->reg.int_latch |= M6569_INT_IMMC;
+    }
+    if (su->col_md[1]) {
+        vic->reg.mcd |= su->col_md[1];
         vic->reg.int_latch |= M6569_INT_IMBC;
     }
+    su->col_mm[1] = su->col_mm[0];
+    su->col_md[1] = su->col_md[0];
+    su->col_mm[0] = su->col_md[0] = 0;
 }
 
 /*
@@ -1722,6 +1743,7 @@ uint64_t m6569_tick(m6569_t* vic, uint64_t pins) {
             _m6569_write(vic, pins);
         }
     }
+    _m6569_update_collisions(vic);
     vic->pins = pins;
     return pins;
 }

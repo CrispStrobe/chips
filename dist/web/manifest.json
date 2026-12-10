@@ -6,7 +6,7 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-10T17:47:01+00:00",
+  "build_date": "2026-12-10T18:41:02+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "files": {
     "bw-chips.mjs": {
@@ -14,16 +14,16 @@
       "size": 13121
     },
     "bw-chips.wasm": {
-      "sha256": "2cdeb49662a9200f124848b86a837682720718f47cac72c6a3920e6a49283ca4",
-      "size": 175358
+      "sha256": "6a924b9f4edbdb15fbce1e864073d30a2ec32075b65f48568854796caa42d68b",
+      "size": 175431
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "06bdd7e431bcd4ce941e0d1a2a277eb243322d626baa93279b8f8a17922f5035",
-      "size": 5364
+      "sha256": "23dae36e4d936f3da3446b6599f76551e393a9fd088a2b827a6b7d6aaba64c31",
+      "size": 5495
     }
   },
   "local_patches": [
@@ -34,7 +34,7 @@
     "chips/m6581.h: cycle-exact oscillator/noise/envelope model: OSC3/ENV3 read-back, power-on oscillator and noise LFSR state, noise output bits, LFSR write-back and TEST-bit fill, floating DAC on waveform 0, ring-mod/hard-sync fixes, pulse comparator delay, 6581 sawtooth MSB pull-down, envelope pipeline delays and ADSR delay bug, POTX/POTY, bus value on reads (VICE testprogs SID)",
     "chips/m6526.h: time-of-day clock with alarm, latch, stop/start and AM/PM flip; serial port (SDR, CNT/SP pins, ICR bit 3 timing) (VICE testprogs CIA/tod, CIA/shiftregister)",
     "systems/c64.h: 50 Hz CIA TOD pin input; light pen input from CIA-1 port B bit 4",
-    "chips/m6569.h: light pen (LP pin, $D013/$D014 latch, ILP interrupt, 6569 frame re-arm) (VICE testprogs VICII/lp-trigger, lplatency, split-tests/lightpen)",
+    "chips/m6569.h: light pen (LP pin, $D013/$D014 latch, ILP interrupt, 6569 frame re-arm) (VICE testprogs VICII/lp-trigger, lplatency, split-tests/lightpen); sprite collision registers/interrupts become visible one tick after the pixels are decoded (VICII/spritecollisions/*-cycle)",
     "chips/m6502.h: ANE magic constant $EF ($EE after a RDY stall), LXA $EE, overridable (VICE testprogs CPU/ane, CPU/lax)",
     "chips/z80.h: NMOS LD A,I / LD A,R P/V=0 when an interrupt is accepted right after (Arnold z80tests/cpu)",
     "chips/mc6845.h: UM6845R status register light pen flag (Arnold crtc/type1ctrl)",
