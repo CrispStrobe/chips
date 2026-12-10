@@ -14,8 +14,8 @@
 // in the private CrispStrobe/cpu-test-corpus. Without it this test SKIPs.
 //   CPU_TEST_CORPUS=/path/to/cpu-test-corpus C64_ROMS=/dir/with/{kernal,basic,chargen}.bin \
 //     node web/test-lorenz.mjs [test ...] [--json]
-// LORENZ_FRAMES (default 3000 = 60 s emulated per test; the SHA/SHX/SHY/SHS/LAS
-// tests sweep 2^24 cases and need far more), LORENZ_SCREEN=1 to show every screen.
+// LORENZ_FRAMES (default 6000 = 120 s emulated per test; the slowest, SHA/SHX/
+// SHY/SHS/LAS, need ~67 s), LORENZ_SCREEN=1 to show every screen.
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,7 @@ const C64 = 2, FRAME_US = 20000;
 const args = process.argv.slice(2);
 const json = args.includes('--json');
 const picked = args.filter((a) => !a.startsWith('--'));
-const budgetFrames = Number(process.env.LORENZ_FRAMES || 3000);   // 60 s emulated per test
+const budgetFrames = Number(process.env.LORENZ_FRAMES || 6000);   // 120 s emulated per test
 
 const order = readFileSync(path.join(corpus, 'programs', 'lorenz-2.15', 'Test_Suite_2_15.txt'), 'latin1');
 const all = readFileSync(path.join(corpus, 'manifest.json'), 'utf8');
