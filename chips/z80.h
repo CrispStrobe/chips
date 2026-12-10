@@ -363,6 +363,8 @@ typedef struct {
     uint16_t af2, bc2, de2, hl2; // shadow register bank
     uint8_t im;
     bool iff1, iff2;
+    uint8_t q;          // the Q latch: F after an instruction that wrote flags, else 0 (read by SCF/CCF)
+    uint8_t qpage;      // decoder page of the instruction in flight (Q bookkeeping, Z80_QPAGE_*)
 } z80_t;
 
 // initialize a new Z80 instance and return initial pin mask
@@ -480,6 +482,33 @@ static const uint8_t _z80_szp_flags[256] = {
   0xa0,0xa4,0xa4,0xa0,0xa4,0xa0,0xa0,0xa4,0xac,0xa8,0xa8,0xac,0xa8,0xac,0xac,0xa8,
   0xa4,0xa0,0xa0,0xa4,0xa0,0xa4,0xa4,0xa0,0xa8,0xac,0xac,0xa8,0xac,0xa8,0xa8,0xac,
 };
+
+// The Q latch (Patrik Rak's z80test, SingleStepTests 'q'): after every
+// instruction Q holds F if that instruction wrote the flags, else 0. SCF and
+// CCF take their undocumented X/Y flags from ((Q ^ F) | A). Which
+// instructions write the flags, as bitsets per decoder page (main page also
+// used for DD/FD; the CB/DDCB page writes flags for opcodes < 0x80, i.e. the
+// rotates/shifts and BIT; RES/SET do not), derived from the SingleStepTests
+// z80 v1 vectors (728 flag-writing files, 876 not, no mixed file).
+#define Z80_QPAGE_MAIN (0)
+#define Z80_QPAGE_ED   (1)
+#define Z80_QPAGE_CB   (2)
+#define Z80_QPAGE_NONE (3)  // interrupt entry: no flags written
+#define Z80_QPAGE_KEEP (4)  // after z80_prefetch(): keep cpu->q as set by the caller
+static const uint8_t _z80_q_main[32] = { 0xb0, 0xb2, 0xb0, 0xb2, 0xb0, 0xb2, 0xb0, 0xb2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40 };
+static const uint8_t _z80_q_ed[32] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x15, 0x95, 0x95, 0x95, 0x95, 0x15, 0x15, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x0f, 0x0f, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+static inline void _z80_update_q(z80_t* cpu) {
+    bool w;
+    switch (cpu->qpage) {
+        case Z80_QPAGE_MAIN: w = (_z80_q_main[cpu->opcode >> 3] >> (cpu->opcode & 7)) & 1; break;
+        case Z80_QPAGE_ED:   w = (_z80_q_ed[cpu->opcode >> 3] >> (cpu->opcode & 7)) & 1; break;
+        case Z80_QPAGE_CB:   w = cpu->opcode < 0x80; break;
+        case Z80_QPAGE_KEEP: cpu->qpage = Z80_QPAGE_MAIN; return;
+        default:             w = false; break;
+    }
+    cpu->q = w ? cpu->f : 0;
+}
 
 // lookup table for (HL)/(IX/IY+d) ops
 static const uint8_t _z80_indirect_table[256] = {
@@ -679,11 +708,34 @@ static inline void _z80_cpl(z80_t* cpu) {
 }
 
 static inline void _z80_scf(z80_t* cpu) {
-    cpu->f = (cpu->f & (Z80_SF|Z80_ZF|Z80_PF|Z80_CF)) | Z80_CF | (cpu->a & (Z80_YF|Z80_XF));
+    cpu->f = (cpu->f & (Z80_SF|Z80_ZF|Z80_PF|Z80_CF)) | Z80_CF | (((cpu->q ^ cpu->f) | cpu->a) & (Z80_YF|Z80_XF));
 }
 
 static inline void _z80_ccf(z80_t* cpu) {
-    cpu->f = ((cpu->f & (Z80_SF|Z80_ZF|Z80_PF|Z80_CF)) | ((cpu->f & Z80_CF)<<4) | (cpu->a & (Z80_YF|Z80_XF))) ^ Z80_CF;
+    cpu->f = ((cpu->f & (Z80_SF|Z80_ZF|Z80_PF|Z80_CF)) | ((cpu->f & Z80_CF)<<4) | (((cpu->q ^ cpu->f) | cpu->a) & (Z80_YF|Z80_XF))) ^ Z80_CF;
+}
+
+// Repeating block instructions (BC/B not yet exhausted, PC rewound to the
+// ED prefix) take X/Y from PC's high byte; the I/O ones also re-derive H and
+// P for the next iteration (the 2021-era block-flag research encoded in the
+// SingleStepTests z80 vectors and raxoft z80test 1.2).
+static inline void _z80_block_rep_flags(z80_t* cpu) {
+    cpu->f = (cpu->f & ~(Z80_YF|Z80_XF)) | (cpu->pch & (Z80_YF|Z80_XF));
+}
+
+static inline void _z80_ioblock_rep_flags(z80_t* cpu, uint8_t val) {
+    uint8_t f = (cpu->f & ~(Z80_YF|Z80_XF)) | (cpu->pch & (Z80_YF|Z80_XF));
+    if (f & Z80_CF) {
+        const uint8_t b = (val & 0x80) ? (uint8_t)(cpu->b - 1) : (uint8_t)(cpu->b + 1);
+        f ^= Z80_PF ^ (_z80_szp_flags[b & 7] & Z80_PF);
+        const bool h = (val & 0x80) ? ((cpu->b & 0x0F) == 0x00) : ((cpu->b & 0x0F) == 0x0F);
+        f = (f & ~Z80_HF) | (h ? Z80_HF : 0);
+    }
+    else {
+        f ^= Z80_PF ^ (_z80_szp_flags[cpu->b & 7] & Z80_PF);
+        f &= ~Z80_HF;
+    }
+    cpu->f = f;
 }
 
 static inline void _z80_add16(z80_t* cpu, uint16_t val) {
@@ -944,6 +996,8 @@ static inline uint64_t _z80_refresh(z80_t* cpu, uint64_t pins) {
 
 // initiate a fetch machine cycle for regular (non-prefixed) instructions, or initiate interrupt handling
 static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
+    _z80_update_q(cpu);
+    cpu->qpage = Z80_QPAGE_MAIN;
     cpu->hlx_idx = 0;
     cpu->prefix_active = false;
     // shortcut no interrupts requested
@@ -953,6 +1007,7 @@ static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
     } else if (cpu->int_bits & Z80_NMI) {
         // non-maskable interrupt starts with a regular M1 machine cycle
         cpu->step = Z80_NMI_STEP;
+        cpu->qpage = Z80_QPAGE_NONE;
         cpu->int_bits = 0;
         if (pins & Z80_HALT) {
             pins &= ~Z80_HALT;
@@ -973,6 +1028,7 @@ static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
                 default: _Z80_UNREACHABLE;
             }
             cpu->int_bits = 0;
+            cpu->qpage = Z80_QPAGE_NONE;
             if (pins & Z80_HALT) {
                 pins &= ~Z80_HALT;
                 cpu->pc++;
@@ -992,6 +1048,7 @@ static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
 
 static inline uint64_t _z80_fetch_cb(z80_t* cpu, uint64_t pins) {
     cpu->prefix_active = true;
+    cpu->qpage = Z80_QPAGE_CB;
     if (cpu->hlx_idx > 0) {
         // this is a DD+CB / FD+CB instruction, continue
         // execution on the special DDCB/FDCB decoder block which
@@ -1011,6 +1068,7 @@ static inline uint64_t _z80_fetch_cb(z80_t* cpu, uint64_t pins) {
 
 static inline uint64_t _z80_fetch_dd(z80_t* cpu, uint64_t pins) {
     cpu->step = Z80_DDFD_M1_T2;
+    cpu->q = 0;     // a DD/FD prefix is a flag-preserving 'instruction' for Q
     cpu->hlx_idx = 1;
     cpu->prefix_active = true;
     return _z80_set_ab_x(pins, cpu->pc++, Z80_M1|Z80_MREQ|Z80_RD);
@@ -1018,6 +1076,7 @@ static inline uint64_t _z80_fetch_dd(z80_t* cpu, uint64_t pins) {
 
 static inline uint64_t _z80_fetch_fd(z80_t* cpu, uint64_t pins) {
     cpu->step = Z80_DDFD_M1_T2;
+    cpu->q = 0;     // a DD/FD prefix is a flag-preserving 'instruction' for Q
     cpu->hlx_idx = 2;
     cpu->prefix_active = true;
     return _z80_set_ab_x(pins, cpu->pc++, Z80_M1|Z80_MREQ|Z80_RD);
@@ -1025,6 +1084,7 @@ static inline uint64_t _z80_fetch_fd(z80_t* cpu, uint64_t pins) {
 
 static inline uint64_t _z80_fetch_ed(z80_t* cpu, uint64_t pins) {
     cpu->step = Z80_ED_M1_T2;
+    cpu->qpage = Z80_QPAGE_ED;
     cpu->hlx_idx = 0;
     cpu->prefix_active = true;
     return _z80_set_ab_x(pins, cpu->pc++, Z80_M1|Z80_MREQ|Z80_RD);
@@ -1034,6 +1094,8 @@ uint64_t z80_prefetch(z80_t* cpu, uint16_t new_pc) {
     cpu->pc = new_pc;
     // overlapped M1:T1 of the NOP instruction to initiate opcode fetch at new pc
     cpu->step = 0;
+    // the NOP's fetch must not clobber Q (callers restoring state set cpu->q)
+    cpu->qpage = Z80_QPAGE_KEEP;
     return 0;
 }
 
@@ -2584,7 +2646,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1512: _goto(1513); // LDIR (5)
         case 1513: if(!_z80_ldi_ldd(cpu,cpu->dlatch)){_goto(1514+5);};_goto(1514); // LDIR (6)
         case 1514: _goto(1515); // LDIR (7)
-        case 1515: cpu->wz=--cpu->pc;--cpu->pc;;_goto(1516); // LDIR (8)
+        case 1515: cpu->wz=--cpu->pc;--cpu->pc;_z80_block_rep_flags(cpu);;_goto(1516); // LDIR (8)
         case 1516: _goto(1517); // LDIR (9)
         case 1517: _goto(1518); // LDIR (10)
         case 1518: _goto(1519); // LDIR (11)
@@ -2597,7 +2659,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1525: _goto(1526); // CPIR (5)
         case 1526: _goto(1527); // CPIR (6)
         case 1527: _goto(1528); // CPIR (7)
-        case 1528: cpu->wz=--cpu->pc;--cpu->pc;_goto(1529); // CPIR (8)
+        case 1528: cpu->wz=--cpu->pc;--cpu->pc;_z80_block_rep_flags(cpu);_goto(1529); // CPIR (8)
         case 1529: _goto(1530); // CPIR (9)
         case 1530: _goto(1531); // CPIR (10)
         case 1531: _goto(1532); // CPIR (11)
@@ -2610,7 +2672,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1538: _goto(1539); // INIR (5)
         case 1539: _wait();_mwrite(cpu->hl++,cpu->dlatch);if (!_z80_ini_ind(cpu,cpu->dlatch,cpu->c+1)){_goto(1540+5);};_goto(1540); // INIR (6)
         case 1540: _goto(1541); // INIR (7)
-        case 1541: cpu->wz=--cpu->pc;--cpu->pc;_goto(1542); // INIR (8)
+        case 1541: cpu->wz=--cpu->pc;--cpu->pc;_z80_ioblock_rep_flags(cpu,cpu->dlatch);_goto(1542); // INIR (8)
         case 1542: _goto(1543); // INIR (9)
         case 1543: _goto(1544); // INIR (10)
         case 1544: _goto(1545); // INIR (11)
@@ -2623,7 +2685,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1551: _iowrite(cpu->bc,cpu->dlatch);_goto(1552); // OTIR (5)
         case 1552: _wait();cpu->wz=cpu->bc+1;if(!_z80_outi_outd(cpu,cpu->dlatch)){_goto(1553+5);};_goto(1553); // OTIR (6)
         case 1553: _goto(1554); // OTIR (7)
-        case 1554: cpu->wz=--cpu->pc;--cpu->pc;_goto(1555); // OTIR (8)
+        case 1554: cpu->wz=--cpu->pc;--cpu->pc;_z80_ioblock_rep_flags(cpu,cpu->dlatch);_goto(1555); // OTIR (8)
         case 1555: _goto(1556); // OTIR (9)
         case 1556: _goto(1557); // OTIR (10)
         case 1557: _goto(1558); // OTIR (11)
@@ -2636,7 +2698,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1564: _goto(1565); // LDDR (5)
         case 1565: if(!_z80_ldi_ldd(cpu,cpu->dlatch)){_goto(1566+5);};_goto(1566); // LDDR (6)
         case 1566: _goto(1567); // LDDR (7)
-        case 1567: cpu->wz=--cpu->pc;--cpu->pc;;_goto(1568); // LDDR (8)
+        case 1567: cpu->wz=--cpu->pc;--cpu->pc;_z80_block_rep_flags(cpu);;_goto(1568); // LDDR (8)
         case 1568: _goto(1569); // LDDR (9)
         case 1569: _goto(1570); // LDDR (10)
         case 1570: _goto(1571); // LDDR (11)
@@ -2649,7 +2711,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1577: _goto(1578); // CPDR (5)
         case 1578: _goto(1579); // CPDR (6)
         case 1579: _goto(1580); // CPDR (7)
-        case 1580: cpu->wz=--cpu->pc;--cpu->pc;_goto(1581); // CPDR (8)
+        case 1580: cpu->wz=--cpu->pc;--cpu->pc;_z80_block_rep_flags(cpu);_goto(1581); // CPDR (8)
         case 1581: _goto(1582); // CPDR (9)
         case 1582: _goto(1583); // CPDR (10)
         case 1583: _goto(1584); // CPDR (11)
@@ -2662,7 +2724,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1590: _goto(1591); // INDR (5)
         case 1591: _wait();_mwrite(cpu->hl--,cpu->dlatch);if (!_z80_ini_ind(cpu,cpu->dlatch,cpu->c-1)){_goto(1592+5);};_goto(1592); // INDR (6)
         case 1592: _goto(1593); // INDR (7)
-        case 1593: cpu->wz=--cpu->pc;--cpu->pc;_goto(1594); // INDR (8)
+        case 1593: cpu->wz=--cpu->pc;--cpu->pc;_z80_ioblock_rep_flags(cpu,cpu->dlatch);_goto(1594); // INDR (8)
         case 1594: _goto(1595); // INDR (9)
         case 1595: _goto(1596); // INDR (10)
         case 1596: _goto(1597); // INDR (11)
@@ -2675,7 +2737,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1603: _iowrite(cpu->bc,cpu->dlatch);_goto(1604); // OTDR (5)
         case 1604: _wait();cpu->wz=cpu->bc-1;if(!_z80_outi_outd(cpu,cpu->dlatch)){_goto(1605+5);};_goto(1605); // OTDR (6)
         case 1605: _goto(1606); // OTDR (7)
-        case 1606: cpu->wz=--cpu->pc;--cpu->pc;_goto(1607); // OTDR (8)
+        case 1606: cpu->wz=--cpu->pc;--cpu->pc;_z80_ioblock_rep_flags(cpu,cpu->dlatch);_goto(1607); // OTDR (8)
         case 1607: _goto(1608); // OTDR (9)
         case 1608: _goto(1609); // OTDR (10)
         case 1609: _goto(1610); // OTDR (11)
