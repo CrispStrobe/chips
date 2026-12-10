@@ -6,7 +6,7 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-10T15:34:58+00:00",
+  "build_date": "2026-12-10T17:47:01+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "files": {
     "bw-chips.mjs": {
@@ -14,16 +14,16 @@
       "size": 13121
     },
     "bw-chips.wasm": {
-      "sha256": "da304c8ef1f6042182008ed5bd62eaeb2fa76cbfa437b78f3ddce7588b892f02",
-      "size": 175134
+      "sha256": "2cdeb49662a9200f124848b86a837682720718f47cac72c6a3920e6a49283ca4",
+      "size": 175358
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "244668c429ba547606d3cf38b175d50c15a044e89a8b1d341a9799642f0df0cb",
-      "size": 5168
+      "sha256": "06bdd7e431bcd4ce941e0d1a2a277eb243322d626baa93279b8f8a17922f5035",
+      "size": 5364
     }
   },
   "local_patches": [
@@ -33,7 +33,8 @@
     "chips/m6502.h: SHA/SHX/SHY/TAS base-address high byte and page-cross address corruption (SingleStepTests 6502 v1)",
     "chips/m6581.h: cycle-exact oscillator/noise/envelope model: OSC3/ENV3 read-back, power-on oscillator and noise LFSR state, noise output bits, LFSR write-back and TEST-bit fill, floating DAC on waveform 0, ring-mod/hard-sync fixes, pulse comparator delay, 6581 sawtooth MSB pull-down, envelope pipeline delays and ADSR delay bug, POTX/POTY, bus value on reads (VICE testprogs SID)",
     "chips/m6526.h: time-of-day clock with alarm, latch, stop/start and AM/PM flip; serial port (SDR, CNT/SP pins, ICR bit 3 timing) (VICE testprogs CIA/tod, CIA/shiftregister)",
-    "systems/c64.h: 50 Hz CIA TOD pin input",
+    "systems/c64.h: 50 Hz CIA TOD pin input; light pen input from CIA-1 port B bit 4",
+    "chips/m6569.h: light pen (LP pin, $D013/$D014 latch, ILP interrupt, 6569 frame re-arm) (VICE testprogs VICII/lp-trigger, lplatency, split-tests/lightpen)",
     "chips/m6502.h: ANE magic constant $EF ($EE after a RDY stall), LXA $EE, overridable (VICE testprogs CPU/ane, CPU/lax)",
     "chips/z80.h: NMOS LD A,I / LD A,R P/V=0 when an interrupt is accepted right after (Arnold z80tests/cpu)",
     "chips/mc6845.h: UM6845R status register light pen flag (Arnold crtc/type1ctrl)",

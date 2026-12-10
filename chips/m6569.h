@@ -106,6 +106,7 @@ extern "C" {
 
 // chip-specific control pins
 #define M6569_PIN_CS    (40)
+#define M6569_PIN_LP    (41)      // light pen input (set: the LP line is pulled low)
 
 // pin bit masks
 #define M6569_A0    (1ULL<<M6569_PIN_A0)
@@ -133,6 +134,7 @@ extern "C" {
 #define M6569_RW    (1ULL<<M6569_PIN_RW)
 #define M6569_IRQ   (1ULL<<M6569_PIN_IRQ)
 #define M6569_BA    (1ULL<<M6569_PIN_BA)
+#define M6569_LP    (1ULL<<M6569_PIN_LP)
 #define M6569_AEC   (1ULL<<M6569_PIN_AEC)
 #define M6569_CS    (1ULL<<M6569_PIN_CS)
 
@@ -306,6 +308,8 @@ typedef struct {
     m6569_graphics_unit_t gunit;
     m6569_sprite_unit_t sunit;
     m6569_video_matrix_t vm;
+    bool lp_active;             // light pen line state in the previous tick
+    bool lp_triggered;          // light pen already latched in this frame
     uint64_t pins;
 } m6569_t;
 
@@ -333,6 +337,7 @@ void m6569_snapshot_onload(m6569_t* snapshot, m6569_t* sys);
 /*--- IMPLEMENTATION ---------------------------------------------------------*/
 #ifdef CHIPS_IMPL
 #include <string.h>
+
 #ifndef CHIPS_ASSERT
     #include <assert.h>
     #define CHIPS_ASSERT(c) assert(c)
@@ -1628,6 +1633,40 @@ static uint64_t _m6569_tick(m6569_t* vic, uint64_t pins) {
             _m6569_bunit_end(vic);
             break;
         default: _M6569_UNREACHABLE;
+    }
+    //-- light pen: the first falling edge of the LP line in a frame latches
+    //   the beam position (X in 2-pixel units, raster line) and sets the
+    //   light pen interrupt. 6569 details (VICE testprogs VICII/split-tests/
+    //   lightpen, lp-trigger, lplatency): the latch is closed from cycle 2 of
+    //   the last raster line and re-armed in cycle 2 of line 0, where a line
+    //   that is held low triggers right away with the position X=$1A2, Y=0.
+    {
+        const bool lp = 0 != (pins & M6569_LP);
+        const uint8_t cycle = vic->rs.h_count ? vic->rs.h_count : 63;
+        const bool last_line = vic->rs.v_count == (M6569_VTOTAL - 1);
+        if (last_line && (cycle == 2)) {
+            vic->lp_triggered = true;
+        }
+        else if ((vic->rs.v_count == 0) && (cycle == 2)) {
+            vic->lp_triggered = lp;
+            if (lp) {
+                vic->reg.lightpen_xy[0] = 0x1A2 >> 1;
+                vic->reg.lightpen_xy[1] = 0;
+                vic->reg.int_latch |= M6569_INT_ILP;
+            }
+        }
+        if (lp && !vic->lp_active && !vic->lp_triggered) {
+            vic->lp_triggered = true;
+            // sprite X coordinate of the current cycle: cycle 1 is $194, +8 per cycle, wraps at $1F8
+            uint16_t x = 0x194 + 8 * (cycle - 1);
+            while (x >= 0x1F8) {
+                x -= 0x1F8;
+            }
+            vic->reg.lightpen_xy[0] = (uint8_t)(x >> 1);
+            vic->reg.lightpen_xy[1] = (uint8_t)vic->rs.v_count;
+            vic->reg.int_latch |= M6569_INT_ILP;
+        }
+        vic->lp_active = lp;
     }
     //-- main interrupt bit
     if (vic->reg.int_latch & vic->reg.int_mask & 0x0F) {

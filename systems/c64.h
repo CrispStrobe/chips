@@ -720,6 +720,11 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
         this goes active during a badline, but is not checked
     */
     {
+        // the light pen input is wired to CIA-1 port B bit 4 (joystick 1 fire,
+        // keyboard matrix column 4)
+        if (0 == (sys->cia_1.pb.pins & (1<<4))) {
+            vic_pins |= M6569_LP;
+        }
         vic_pins = m6569_tick(&sys->vic, vic_pins);
         pins |= (vic_pins & (M6502_IRQ|M6502_RDY|M6510_AEC));
         if ((vic_pins & (M6569_CS|M6569_RW)) == (M6569_CS|M6569_RW)) {
