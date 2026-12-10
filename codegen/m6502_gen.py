@@ -296,7 +296,10 @@ def x_lxa(o):
     # undocumented LXA
     # and immediate byte with A, then load X with A
     u_cmt(o,'LXA')
-    o.t('c->A=c->X=(c->A|0xEE)&_GD();_NZ(c->A);')
+    # the 'magic constant' (M6502_LXA_MAGIC) is chip-dependent, $EE is the
+    # value that the analysed C64 software (e.g. Wizball) needs
+    # (VICE testprogs CPU/lax/readme.txt)
+    o.t('c->A=c->X=(c->A|M6502_LXA_MAGIC)&_GD();_NZ(c->A);')
 
 #-------------------------------------------------------------------------------
 def i_sta(o):
@@ -636,7 +639,10 @@ def x_arr(o):
 def x_ane(o):
     # undocumented ANE
     u_cmt(o,'ANE')
-    o.t('c->A=(c->A|0xEE)&c->X&_GD();_NZ(c->A);')
+    # the 'magic constant' is chip- and temperature-dependent: $EF in regular
+    # cycles and $EE when the operand read comes right after a RDY stall is
+    # what the analysed C64 software needs (VICE testprogs CPU/ane/readme.txt)
+    o.t('c->A=(c->A|((c->PINS&M6502_RDY)?M6502_ANE_MAGIC_RDY:M6502_ANE_MAGIC))&c->X&_GD();_NZ(c->A);')
 
 
 #-------------------------------------------------------------------------------

@@ -490,14 +490,14 @@ LD A,I:
   cond: (x == 1) and (y == 2) and (z == 7)
   mcycles:
     - { type: generic, tcycles: 1 }
-    - { type: overlapped, action: "cpu->a=cpu->i;cpu->f=_z80_sziff2_flags(cpu, cpu->i)"}
+    - { type: overlapped, action: "cpu->a=cpu->i;cpu->f=_z80_sziff2_flags(cpu, cpu->i);cpu->ld_a_ir|=2"}
 
 LD A,R:
   prefix: ed
   cond: (x == 1) and (y == 3) and (z == 7)
   mcycles:
     - { type: generic, tcycles: 1 }
-    - { type: overlapped, action: "cpu->a=cpu->r;cpu->f=_z80_sziff2_flags(cpu, cpu->r)"}
+    - { type: overlapped, action: "cpu->a=cpu->r;cpu->f=_z80_sziff2_flags(cpu, cpu->r);cpu->ld_a_ir|=2"}
 
 RRD:
   prefix: ed

@@ -6,6 +6,11 @@
 
     based on tedplay (c) 2012 Attila Grosz, used under Unlicense http://unlicense.org/
 
+    The oscillators, noise generators and envelope generators are a
+    cycle-exact model of the 6581 (OSC3/ENV3 read-back, noise LFSR
+    write-back, floating DAC, envelope pipeline delays), the filter
+    and mixer are the tedplay ones.
+
     Do this:
     ~~~C
     #define CHIPS_IMPL
@@ -174,9 +179,9 @@ typedef struct {
 
 // envelope generator state
 typedef enum {
-    M6581_ENV_FROZEN,
+    M6581_ENV_FROZEN,       // (unused, the counter freezes at zero in DECAY or RELEASE)
     M6581_ENV_ATTACK,
-    M6581_ENV_DECAY,
+    M6581_ENV_DECAY,        // decay and sustain
     M6581_ENV_RELEASE
 } m6581_env_state_t;
 
@@ -187,21 +192,39 @@ typedef struct {
     uint16_t freq;
     uint16_t pulse_width;
     uint8_t ctrl;
-    bool sync;
-    uint32_t noise_shift;           // 24 bit
-    uint32_t wav_accum;             // 8.16 fixed
-    uint32_t wav_output;            // 12 bit
+    bool sync;                      // accumulator MSB went high in this tick (hard sync source)
+    uint32_t noise_shift;           // 23 bit noise LFSR
+    uint32_t noise_latch;           // LFSR value latched in shift phase 1
+    uint32_t noise_output;          // 12 bit noise waveform (LFSR output bits)
+    uint32_t wav_accum;             // 24 bit phase accumulator
+    uint32_t wav_output;            // 12 bit waveform DAC input
+    uint32_t pulse_output;          // pulse comparator output, 0 or 0xFFF (one tick late)
+    uint32_t osc3;                  // 12 bit waveform value seen by the OSC3 register
+    uint32_t shift_pipeline;        // ticks until the delayed noise LFSR shift
+    uint32_t shift_reset_ttl;       // TEST bit set: ticks until the LFSR bits fade to 1
+    uint32_t floating_ttl;          // waveform 0: ticks until the floating DAC input fades
+    bool test_or_reset;             // TEST bit latched for noise shift phase 2
 
     // envelope generator state
     m6581_env_state_t env_state;
-    uint32_t env_attack_add;
-    uint32_t env_decay_sub;
-    uint32_t env_sustain_level;
-    uint32_t env_release_sub;
-    uint32_t env_cur_level;
-    uint32_t env_counter;
-    uint32_t env_exp_counter;
-    uint32_t env_counter_compare;
+    m6581_env_state_t env_next_state;
+    uint32_t env_attack_add;        // attack rate (0..15)
+    uint32_t env_decay_sub;         // decay rate (0..15)
+    uint32_t env_sustain_level;     // sustain level (0x00, 0x11 .. 0xFF)
+    uint32_t env_release_sub;       // release rate (0..15)
+    uint32_t env_cur_level;         // 8 bit envelope counter
+    uint32_t env3;                  // envelope counter as seen by the ENV3 register
+    uint32_t env_counter;           // 15 bit rate counter (LFSR)
+    uint32_t env_exp_counter;       // exponential counter
+    uint32_t env_exp_period;        // exponential counter period
+    uint32_t env_counter_compare;   // current rate (0..15)
+    uint8_t env_state_pipeline;     // ticks until a state change completes
+    uint8_t env_pipeline;           // ticks until the next envelope counter step
+    uint8_t env_exp_pipeline;       // ticks until the exponential counter fires
+    bool env_gate;
+    bool env_new_gate;
+    bool env_counter_enabled;       // false: counter frozen at zero
+    bool env_reset_lfsr;            // rate counter matched in the previous tick
 } m6581_voice_t;
 
 // filter state
@@ -223,10 +246,14 @@ typedef struct {
 typedef struct {
     int sound_hz;
     /* reading a write-only register returns the last value
-       written to *any* register for about 0x2000 ticks
+       on the SID data bus (the last write, or the last read of
+       a read-only register) for about 0x2000 ticks
     */
     uint8_t bus_value;
     uint16_t bus_decay;
+    // potentiometer values ($D419/$D41A), 0xFF: nothing connected
+    uint8_t pot_x;
+    uint8_t pot_y;
     // voice state
     m6581_voice_t voice[3];
     // filter state
@@ -278,37 +305,77 @@ uint64_t m6581_tick(m6581_t* sid, uint64_t pins);
 #define M6581_DCMIXER (0) // (((-0xFFF*0xFF)/18) / (1<<7))
 #define M6581_DCVOICE (0) // (0x800*0xFF)
 
-static const uint32_t _m6581_rate_count_period[16] = {
-    0x7F00, 0x0006, 0x003C, 0x0330, 0x20C0, 0x6755, 0x3800, 0x500E,
-    0x1212, 0x0222, 0x1848, 0x59B8, 0x3840, 0x77E2, 0x7625, 0x0A93
+/* envelope rate counter periods in ticks (rates 0..15) */
+static const uint16_t _m6581_rate_count_period[16] = {
+    9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251
 };
+/* the 15-bit rate counter is an LFSR: the values it is compared with,
+   computed in m6581_init() from the periods above */
+static uint16_t _m6581_rate_lfsr[16];
 
-static const uint8_t _m6581_env_gen_dr_divisors[256] = {
-    30,30,30,30,30,30,16,16,16,16,16,16,16,16,8,8,
-    8,8,8,8,8,8,8,8,8,8,4,4,4,4,4,4,
-    4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,
-    4,4,4,4,4,4,2,2,2,2,2,2,2,2,2,2,
-    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
-    2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
-};
+/* 6581 timing constants (measured on real chips, in ticks) */
+#define M6581_FLOATING_OUTPUT_TTL   (54000)     /* waveform 0: DAC input starts to fade */
+#define M6581_FLOATING_OUTPUT_FADE  (1400)      /* ...then loses one more bit per period */
+#define M6581_SHIFT_REGISTER_RESET  (50000)     /* TEST bit: noise LFSR starts to fill with 1s */
+#define M6581_SHIFT_REGISTER_FADE   (15000)     /* ...one more bit per period */
+#define M6581_BUS_TTL               (0x2000)    /* data bus value decay time */
+
+/* noise LFSR bits that drive the 8 noise waveform outputs (waveform bits 11..4) */
+#define M6581_NOISE_BITS ((1<<20)|(1<<18)|(1<<14)|(1<<11)|(1<<9)|(1<<5)|(1<<2)|(1<<0))
 
 static float _m6581_cutoff_freq[2048];
 
+static inline uint32_t _m6581_noise(uint32_t s);
+
+/* power-on state of a voice; the accumulator, noise LFSR and envelope
+   counter are not changed by a reset */
 static void _m6581_init_voice(m6581_voice_t* v) {
     memset(v, 0, sizeof(*v));
-    v->noise_shift = 0x007FFFFC;
-    v->env_state = M6581_ENV_FROZEN;
+    v->wav_accum = 0x555555;    /* all bits 1, odd bits stored inverted */
+    v->noise_shift = 0x7FFFFE;
+    v->noise_latch = v->noise_shift;
+    v->noise_output = _m6581_noise(v->noise_shift);
     v->env_counter = 0x7FFF;
+}
+
+static void _m6581_reset_voice(m6581_voice_t* v) {
+    v->muted = false;
+    v->freq = 0;
+    v->pulse_width = 0;
+    v->ctrl = 0;
+    v->sync = false;
+    v->pulse_output = 0;
+    v->shift_pipeline = 0;
+    v->shift_reset_ttl = 0;
+    v->floating_ttl = 0;
+    v->test_or_reset = false;
+    v->env_state = M6581_ENV_RELEASE;
+    v->env_next_state = M6581_ENV_RELEASE;
+    v->env_attack_add = 0;
+    v->env_decay_sub = 0;
+    v->env_sustain_level = 0;
+    v->env_release_sub = 0;
+    v->env_counter_compare = 0;
+    v->env_exp_counter = 0;
+    v->env_exp_period = 1;
+    v->env_state_pipeline = 0;
+    v->env_pipeline = 0;
+    v->env_exp_pipeline = 0;
+    v->env_gate = false;
+    v->env_new_gate = false;
+    v->env_counter_enabled = (v->env_cur_level != 0);
+    v->env_reset_lfsr = true;
+}
+
+static void _m6581_init_rate_table(void) {
+    /* the rate counter LFSR value reached after (period-1) shifts from 0x7FFF */
+    for (int i = 0; i < 16; i++) {
+        uint32_t lfsr = 0x7FFF;
+        for (int k = 1; k < _m6581_rate_count_period[i]; k++) {
+            lfsr = (lfsr >> 1) | (((lfsr << 14) ^ (lfsr << 13)) & 0x4000);
+        }
+        _m6581_rate_lfsr[i] = (uint16_t)lfsr;
+    }
 }
 
 static void _m6581_init_cutoff_table() {
@@ -339,9 +406,12 @@ void m6581_init(m6581_t* sid, const m6581_desc_t* desc) {
     sid->sample_counter = sid->sample_period;
     sid->sample_mag = desc->magnitude;
     sid->sample_accum_count = 1.0f;
+    sid->pot_x = sid->pot_y = 0xFF;
     for (int i = 0; i < 3; i++) {
         _m6581_init_voice(&sid->voice[i]);
+        _m6581_reset_voice(&sid->voice[i]);
     }
+    _m6581_init_rate_table();
     _m6581_init_cutoff_table();
     _m6581_init_filter(&sid->filter, sid->sound_hz);
 }
@@ -349,9 +419,9 @@ void m6581_init(m6581_t* sid, const m6581_desc_t* desc) {
 void m6581_reset(m6581_t* sid) {
     CHIPS_ASSERT(sid);
     sid->bus_value = 0;
-    sid->bus_decay = 0x2000;
+    sid->bus_decay = 0;
     for (int i = 0; i < 3; i++) {
-        _m6581_init_voice(&sid->voice[i]);
+        _m6581_reset_voice(&sid->voice[i]);
     }
     _m6581_init_filter(&sid->filter, sid->sound_hz);
     sid->sample_counter = sid->sample_period;
@@ -378,6 +448,68 @@ static inline void _m6581_set_pw_hi(m6581_voice_t* v, uint8_t data) {
     v->pulse_width = ((data & 0x0F)<<8) | (v->pulse_width & 0x00FF);
 }
 
+/* the noise waveform: 8 LFSR bits on waveform bits 11..4 */
+static inline uint32_t _m6581_noise(uint32_t s) {
+    return (M6581_BIT(s,20)<<11) |
+           (M6581_BIT(s,18)<<10) |
+           (M6581_BIT(s,14)<<9) |
+           (M6581_BIT(s,11)<<8) |
+           (M6581_BIT(s,9)<<7) |
+           (M6581_BIT(s,5)<<6) |
+           (M6581_BIT(s,2)<<5) |
+           (M6581_BIT(s,0)<<4);
+}
+
+/* AND mask that writes a (combined) waveform output back into the noise LFSR */
+static inline uint32_t _m6581_noise_writeback(uint32_t out) {
+    return (~(uint32_t)M6581_NOISE_BITS) |
+           (M6581_BIT(out,11)<<20) |
+           (M6581_BIT(out,10)<<18) |
+           (M6581_BIT(out,9)<<14) |
+           (M6581_BIT(out,8)<<11) |
+           (M6581_BIT(out,7)<<9) |
+           (M6581_BIT(out,6)<<5) |
+           (M6581_BIT(out,5)<<2) |
+           (M6581_BIT(out,4)<<0);
+}
+
+/* does a waveform change write the previous combined output into the LFSR
+   when it is shifted (6581)? */
+static inline bool _m6581_pre_writeback(uint32_t wav_old, uint32_t wav_new) {
+    if (wav_old <= 8) {
+        return false;   // no combined waveform with noise
+    }
+    if ((wav_new == 8) || (wav_old == 0xC)) {
+        return false;
+    }
+    return true;
+}
+
+/* noise LFSR shift, second phase: the latched value is shifted in */
+static void _m6581_shift_phase2(m6581_voice_t* v, uint32_t wav_old, uint32_t wav_new) {
+    if (_m6581_pre_writeback(wav_old, wav_new)) {
+        v->noise_latch &= _m6581_noise_writeback(v->wav_output);
+    }
+    // the TEST bit forces the bit 22 input of the feedback XOR to 1
+    const uint32_t bit22 = (v->test_or_reset ? 1 : 0) | (v->noise_latch >> 22);
+    const uint32_t bit0 = (bit22 ^ (v->noise_latch >> 17)) & 1;
+    v->noise_shift = ((v->noise_latch << 1) | bit0) & 0x7FFFFF;
+    v->noise_output = _m6581_noise(v->noise_shift);
+}
+
+/* set the exponential counter period when the envelope counter reaches a breakpoint */
+static inline void _m6581_env_set_exp_period(m6581_voice_t* v) {
+    switch (v->env_cur_level) {
+        case 0xFF: case 0x00: v->env_exp_period = 1; break;
+        case 0x5D: v->env_exp_period = 2; break;
+        case 0x36: v->env_exp_period = 4; break;
+        case 0x1A: v->env_exp_period = 8; break;
+        case 0x0E: v->env_exp_period = 16; break;
+        case 0x06: v->env_exp_period = 30; break;
+        default: break;
+    }
+}
+
 static inline void _m6581_set_atkdec(m6581_voice_t* v, uint8_t data) {
     v->env_attack_add = data >> 4;
     v->env_decay_sub = data & 0x0F;
@@ -398,187 +530,254 @@ static inline void _m6581_set_susrel(m6581_voice_t* v, uint8_t data) {
 }
 
 static inline void _m6581_set_ctrl(m6581_voice_t* v, uint8_t data) {
-    /* wave/noise generator */
-    if ((data & M6581_CTRL_TEST) && !(v->ctrl & M6581_CTRL_TEST)) {
-        v->wav_accum = 0;
-        uint32_t bit19 = (v->noise_shift >> 19) & 1;
-        v->noise_shift = (v->noise_shift & 0x007FFFFD) | ((bit19^1)<<1);
-    }
-    else if (!(data & M6581_CTRL_TEST) && (v->ctrl & M6581_CTRL_TEST)) {
-        uint32_t bit0 = ((v->noise_shift >> 22) ^ (v->noise_shift >> 17)) & 0x01;
-        v->noise_shift <<= 1;
-        v->noise_shift &= 0x007FFFFF;
-        v->noise_shift |= bit0;
-    }
+    const uint32_t wav_old = v->ctrl >> 4;
+    const uint32_t wav_new = data >> 4;
+    const bool test_old = 0 != (v->ctrl & M6581_CTRL_TEST);
+    const bool test_new = 0 != (data & M6581_CTRL_TEST);
 
-    /* envelope generator */
-    if ((data & M6581_CTRL_GATE) && !(v->ctrl & M6581_CTRL_GATE)) {
-        /* gate bit on: start attack */
-        v->env_state = M6581_ENV_ATTACK;
-        v->env_counter_compare = v->env_attack_add;
+    /* waveform 0: the DAC input floats and holds its value for a while */
+    if ((wav_new != wav_old) && (wav_new == 0)) {
+        v->floating_ttl = M6581_FLOATING_OUTPUT_TTL;
     }
-    else if (!(data & M6581_CTRL_GATE) && (v->ctrl & M6581_CTRL_GATE)) {
-        /* gate bit off: start release */
-        v->env_state = M6581_ENV_RELEASE;
-        v->env_counter_compare = v->env_release_sub;
+    if (test_new != test_old) {
+        if (test_new) {
+            /* TEST bit on: reset the accumulator, hold the noise LFSR */
+            v->wav_accum = 0;
+            v->shift_pipeline = 0;
+            v->noise_latch = v->noise_shift;
+            v->shift_reset_ttl = M6581_SHIFT_REGISTER_RESET;
+        }
+        else {
+            /* TEST bit off: completes the second phase of a noise LFSR shift */
+            _m6581_shift_phase2(v, wav_old, wav_new);
+        }
     }
-
-    /* noise combined with other waveform? */
-    if ((data & 0xF0) > 0x80) {
-        v->noise_shift &= 0x007FFFFF^(1<<22)^(1<<20)^(1<<16)^(1<<13)^(1<<11)^(1<<7)^(1<<4)^(1<<2);
-    }
-
+    /* the envelope generator sees the new gate bit in the next tick */
+    v->env_new_gate = 0 != (data & M6581_CTRL_GATE);
     v->ctrl = data;
 }
 
-static inline uint32_t _m6581_wavnone(m6581_voice_t* v) {
-    if (v->wav_accum) {
-        uint32_t sm = (v->wav_accum >> 12);
-        v->wav_accum >>= 1;
-        return sm;
-    }
-    else {
-        return 0;
+/* envelope state changes take 1..3 ticks to complete */
+static void _m6581_env_state_change(m6581_voice_t* v) {
+    v->env_state_pipeline--;
+    switch (v->env_next_state) {
+        case M6581_ENV_ATTACK:
+            if (v->env_state_pipeline == 1) {
+                /* the decay rate is active during the first tick of attack */
+                v->env_counter_compare = v->env_decay_sub;
+            }
+            else if (v->env_state_pipeline == 0) {
+                v->env_state = M6581_ENV_ATTACK;
+                v->env_counter_compare = v->env_attack_add;
+                v->env_counter_enabled = true;
+            }
+            break;
+        case M6581_ENV_DECAY:
+            if (v->env_state_pipeline == 0) {
+                v->env_state = M6581_ENV_DECAY;
+                v->env_counter_compare = v->env_decay_sub;
+            }
+            break;
+        case M6581_ENV_RELEASE:
+            if (((v->env_state == M6581_ENV_ATTACK) && (v->env_state_pipeline == 0)) ||
+                ((v->env_state == M6581_ENV_DECAY) && (v->env_state_pipeline == 1)))
+            {
+                v->env_state = M6581_ENV_RELEASE;
+                v->env_counter_compare = v->env_release_sub;
+            }
+            break;
+        default:
+            break;
     }
 }
 
-static inline uint32_t _m6581_triangle(m6581_voice_t* v, m6581_voice_t* v_sync) {
-    const bool ring = 0 != (v->ctrl & M6581_CTRL_RINGMOD);
-    uint32_t msb = (ring ? v->wav_accum ^ v_sync->wav_accum : v->wav_accum) & 0x00800000;
-    return ((msb ? ~v->wav_accum : v->wav_accum) >> 11) & 0x0FFF;
-}
+/* tick the envelope generator */
+static void _m6581_env_tick(m6581_voice_t* v) {
+    /* ENV3 is read from the counter value of the previous tick */
+    v->env3 = v->env_cur_level;
 
-static inline uint32_t _m6581_sawtooth(m6581_voice_t* v) {
-    return v->wav_accum >> 12;
-}
-
-static inline uint32_t _m6581_pulse(m6581_voice_t* v) {
-    if (v->ctrl & M6581_CTRL_TEST) {
-        return 0x0FFF;
-    }
-    else {
-        if ((v->wav_accum >> 12) >= v->pulse_width) {
-            return 0x0FFF;
+    if (v->env_new_gate != v->env_gate) {
+        v->env_gate = v->env_new_gate;
+        /* the rate counter is not reset, so the first step comes after a delay */
+        if (v->env_gate) {
+            v->env_next_state = M6581_ENV_ATTACK;
+            v->env_state_pipeline = 2;
+            if (v->env_reset_lfsr || (v->env_exp_pipeline == 2)) {
+                v->env_pipeline = ((v->env_exp_period == 1) || (v->env_exp_pipeline == 2)) ? 2 : 4;
+            }
+            else if (v->env_exp_pipeline == 1) {
+                v->env_state_pipeline = 3;
+            }
         }
         else {
-            return 0x0000;
+            v->env_next_state = M6581_ENV_RELEASE;
+            v->env_state_pipeline = (v->env_pipeline > 0) ? 3 : 2;
         }
     }
-}
+    if (v->env_state_pipeline) {
+        _m6581_env_state_change(v);
+    }
 
-static inline uint32_t _m6581_trisaw(m6581_voice_t* v, m6581_voice_t* v_sync) {
-    uint32_t sm = _m6581_triangle(v, v_sync) & _m6581_sawtooth(v);
-    return (sm >> 1) & (sm << 1);
-}
-
-static inline uint32_t _m6581_tripulse(m6581_voice_t* v, m6581_voice_t* v_sync) {
-    uint32_t sm = _m6581_triangle(v, v_sync) & _m6581_pulse(v);
-    return (sm >> 1) & (sm << 1);
-}
-
-static inline uint32_t _m6581_sawpulse(m6581_voice_t* v) {
-    uint32_t sm = _m6581_sawtooth(v) & _m6581_pulse(v);
-    return (sm >> 1) & (sm << 1);
-}
-
-static inline uint32_t _m6581_trisawpulse(m6581_voice_t* v, m6581_voice_t* v_sync) {
-    uint32_t sm = _m6581_triangle(v, v_sync) & _m6581_sawtooth(v) & _m6581_pulse(v);
-    return (sm >> 1) && (sm << 1);
-}
-
-static inline uint16_t _m6581_noise(m6581_voice_t* v) {
-    uint32_t s = v->noise_shift;
-    return (M6581_BIT(s,22)<<11) |
-           (M6581_BIT(s,20)<<10) |
-           (M6581_BIT(s,16)<<9) |
-           (M6581_BIT(s,13)<<8) |
-           (M6581_BIT(s,11)<<7) |
-           (M6581_BIT(s,7)<<6) |
-           (M6581_BIT(s,4)<<5) |
-           (M6581_BIT(s,2)<<4);
-}
-
-static inline void _m6581_voice_tick(m6581_t* sid, int voice_index) {
-    m6581_voice_t* v = &sid->voice[voice_index];
-
-    /* waveform generator */
-    if (0 == (v->ctrl & M6581_CTRL_TEST)) {
-        /* frequency accumulator */
-        uint32_t prev_accum = v->wav_accum;
-        v->wav_accum = (v->wav_accum + v->freq) & 0x00FFFFFF;
-        /* noise */
-        if ((v->wav_accum & 0x00080000) && !(prev_accum & 0x00080000)) {
-            uint32_t s = v->noise_shift;
-            uint32_t new_bit = ((s>>22)^(s>>17)) & 1;
-            v->noise_shift = ((s<<1)|new_bit) & 0x007FFFFF;
+    if (v->env_pipeline && (--v->env_pipeline == 0)) {
+        /* envelope counter step */
+        if (v->env_counter_enabled) {
+            if (v->env_state == M6581_ENV_ATTACK) {
+                v->env_cur_level = (v->env_cur_level + 1) & 0xFF;
+                if (v->env_cur_level == 0xFF) {
+                    v->env_next_state = M6581_ENV_DECAY;
+                    v->env_state_pipeline = 3;
+                }
+            }
+            else if ((v->env_state == M6581_ENV_DECAY) || (v->env_state == M6581_ENV_RELEASE)) {
+                /* may wrap from 0x00 to 0xFF after an attack->release switch */
+                v->env_cur_level = (v->env_cur_level - 1) & 0xFF;
+                if (v->env_cur_level == 0) {
+                    v->env_counter_enabled = false;
+                }
+            }
+            _m6581_env_set_exp_period(v);
         }
-        /* sync state */
-        v->sync = (v->wav_accum & 0x00800000) && !(prev_accum & 0x00800000);
     }
-    m6581_voice_t* v_sync = &sid->voice[(voice_index+2)%3];
-    uint32_t sm;
-    switch ((v->ctrl>>4) & 0x0F) {
-        case 0: sm = _m6581_wavnone(v); break;
-        case 1: sm = _m6581_triangle(v, v_sync); break;
-        case 2: sm = _m6581_sawtooth(v); break;
-        case 3: sm = _m6581_trisaw(v, v_sync); break;
-        case 4: sm = _m6581_pulse(v); break;
-        case 5: sm = _m6581_tripulse(v, v_sync); break;
-        case 6: sm = _m6581_sawpulse(v); break;
-        case 7: sm = _m6581_trisawpulse(v, v_sync); break;
-        case 8: sm = _m6581_noise(v); break;
-        default: sm = 0; break;
+    else if (v->env_exp_pipeline && (--v->env_exp_pipeline == 0)) {
+        /* exponential counter period reached */
+        v->env_exp_counter = 0;
+        if (((v->env_state == M6581_ENV_DECAY) && (v->env_cur_level != v->env_sustain_level)) ||
+            (v->env_state == M6581_ENV_RELEASE))
+        {
+            v->env_pipeline = 1;
+        }
     }
-    v->wav_output = sm;
+    else if (v->env_reset_lfsr) {
+        /* rate counter period reached */
+        v->env_counter = 0x7FFF;
+        v->env_reset_lfsr = false;
+        if (v->env_state == M6581_ENV_ATTACK) {
+            /* attack ignores (and resets) the exponential counter */
+            v->env_exp_counter = 0;
+            v->env_pipeline = 2;
+        }
+        else if (v->env_counter_enabled && (++v->env_exp_counter == v->env_exp_period)) {
+            v->env_exp_pipeline = (v->env_exp_period != 1) ? 2 : 1;
+        }
+    }
 
-    /* envelope generator */
-    uint32_t lfsr = v->env_counter;
-    if (lfsr != _m6581_rate_count_period[v->env_counter_compare & 0x0F]) {
-        const uint32_t feedback = ((lfsr >> 14) ^ (lfsr >> 13)) & 1;
-        lfsr = ((lfsr << 1) | feedback) & 0x7FFF;
-        v->env_counter = lfsr;
+    /* the 15-bit rate counter LFSR; if the rate is changed to a period
+       the counter has already passed, it runs through all 0x7FFF states
+       first (the "ADSR delay bug")
+    */
+    if (v->env_counter != _m6581_rate_lfsr[v->env_counter_compare & 0x0F]) {
+        v->env_counter = (v->env_counter >> 1) | (((v->env_counter << 14) ^ (v->env_counter << 13)) & 0x4000);
     }
     else {
-        v->env_counter = 0x7FFF;
-        if ((v->env_state == M6581_ENV_ATTACK) ||
-            (++v->env_exp_counter == _m6581_env_gen_dr_divisors[v->env_cur_level & 0xFF]))
-        {
-            v->env_exp_counter = 0;
-            switch (v->env_state) {
-                case M6581_ENV_ATTACK:
-                    if (((++v->env_cur_level) & 0xFF) == 0xFF) {
-                        v->env_state = M6581_ENV_DECAY;
-                        v->env_counter_compare = v->env_decay_sub;
-                    }
-                    break;
-                case M6581_ENV_DECAY:
-                    if (v->env_cur_level != v->env_sustain_level) {
-                        v->env_cur_level = (v->env_cur_level - 1) & 0xFF;
-                        if (0 == v->env_cur_level) {
-                            v->env_state = M6581_ENV_FROZEN;
-                        }
-                    }
-                    break;
-                case M6581_ENV_RELEASE:
-                    v->env_cur_level = (v->env_cur_level - 1) & 0xFF;
-                    if (0 == v->env_cur_level) {
-                        v->env_state = M6581_ENV_FROZEN;
-                    }
-                    break;
-                case M6581_ENV_FROZEN:
-                    v->env_cur_level = 0;
-                    break;
+        v->env_reset_lfsr = true;
+    }
+}
+
+/* tick the oscillator (phase accumulator and noise LFSR) */
+static void _m6581_wave_tick(m6581_voice_t* v) {
+    if (v->ctrl & M6581_CTRL_TEST) {
+        /* with the TEST bit held, the LFSR bits slowly fade to 1 */
+        if (v->shift_reset_ttl && (--v->shift_reset_ttl == 0)) {
+            v->noise_shift |= v->noise_shift >> 1;
+            v->noise_shift |= 0x400000;
+            if (v->noise_shift != 0x7FFFFF) {
+                v->shift_reset_ttl = M6581_SHIFT_REGISTER_FADE;
+            }
+            v->noise_latch = v->noise_shift;
+            v->noise_output = _m6581_noise(v->noise_shift);
+        }
+        v->test_or_reset = true;
+        /* the TEST bit sets the pulse output high */
+        v->pulse_output = 0xFFF;
+        v->sync = false;
+    }
+    else {
+        const uint32_t prev_accum = v->wav_accum;
+        v->wav_accum = (v->wav_accum + v->freq) & 0x00FFFFFF;
+        const uint32_t bits_set = ~prev_accum & v->wav_accum;
+        v->sync = 0 != (bits_set & 0x00800000);
+        /* the noise LFSR is shifted 2 ticks after accumulator bit 19 goes high */
+        if (bits_set & 0x00080000) {
+            v->shift_pipeline = 2;
+        }
+        else if (v->shift_pipeline) {
+            if (--v->shift_pipeline == 1) {
+                /* shift phase 1: latch the LFSR */
+                v->test_or_reset = false;
+                v->noise_latch = v->noise_shift;
+            }
+            else {
+                const uint32_t wav = v->ctrl >> 4;
+                _m6581_shift_phase2(v, wav, wav);
             }
         }
     }
 }
 
+/* hard sync: a rising accumulator MSB resets the next voice's accumulator */
 static inline void _m6581_voice_sync(m6581_t* sid, int voice_index) {
-    m6581_voice_t* v = &sid->voice[voice_index];
-    m6581_voice_t* v_sync = &sid->voice[(voice_index+2)%3];
-    if (v->sync && (v_sync->ctrl & M6581_CTRL_SYNC)) {
-        v_sync->wav_accum = 0;
+    const m6581_voice_t* v = &sid->voice[voice_index];
+    m6581_voice_t* v_dst = &sid->voice[(voice_index+1)%3];
+    const m6581_voice_t* v_src = &sid->voice[(voice_index+2)%3];
+    /* no sync if this voice is itself synced in the same tick */
+    if (v->sync && (v_dst->ctrl & M6581_CTRL_SYNC) && !((v->ctrl & M6581_CTRL_SYNC) && v_src->sync)) {
+        v_dst->wav_accum = 0;
     }
+}
+
+/* 6581 combined waveforms pull neighbouring bits low (approximation) */
+static inline uint32_t _m6581_combined(uint32_t sm) {
+    return (sm >> 1) & (sm << 1) & 0x0FFF;
+}
+
+/* compute the waveform output (DAC input and OSC3) */
+static void _m6581_wave_output(m6581_voice_t* v, const m6581_voice_t* v_ring) {
+    const uint32_t wav = v->ctrl >> 4;
+    if (wav) {
+        /* ring modulation replaces the triangle MSB with MSB ^ ~ring source MSB
+           (only without sawtooth) */
+        const uint32_t ring_msb = ((v->ctrl & M6581_CTRL_RINGMOD) && !(v->ctrl & M6581_CTRL_SAWTOOTH)) ? 0x00800000 : 0;
+        const uint32_t ix = ((v->wav_accum ^ (~v_ring->wav_accum & ring_msb)) >> 12) & 0x0FFF;
+        const uint32_t tri = ((ix & 0x800) ? (ix ^ 0x0FFF) : ix) << 1 & 0x0FFF;
+        const uint32_t saw = ix;
+        uint32_t out;
+        switch (wav & 7) {
+            case 1: out = tri; break;
+            case 2: out = saw; break;
+            case 3: out = _m6581_combined(tri & saw); break;
+            case 4: out = v->pulse_output; break;
+            case 5: out = _m6581_combined(tri & v->pulse_output); break;
+            case 6: out = _m6581_combined(saw & v->pulse_output); break;
+            case 7: out = _m6581_combined(tri & saw & v->pulse_output); break;
+            default: out = 0x0FFF; break;
+        }
+        if (wav & 8) {
+            out &= v->noise_output;
+        }
+        v->wav_output = out;
+        v->osc3 = out;
+        /* 6581: when a combined waveform pulls the sawtooth MSB low, the
+           accumulator MSB is driven low too */
+        if ((wav & 2) && !(out & 0x800)) {
+            v->wav_accum &= 0x7FFFFF;
+            v->sync = false;
+        }
+        /* combined waveforms with noise write their output back into the LFSR */
+        if ((wav > 8) && !(v->ctrl & M6581_CTRL_TEST) && (v->shift_pipeline != 1)) {
+            v->noise_shift &= _m6581_noise_writeback(out);
+            v->noise_output &= out;
+        }
+    }
+    else if (v->floating_ttl && (--v->floating_ttl == 0)) {
+        /* waveform 0: the floating DAC input loses its bits one by one */
+        v->wav_output &= v->wav_output >> 1;
+        v->osc3 = v->wav_output;
+        if (v->wav_output) {
+            v->floating_ttl = M6581_FLOATING_OUTPUT_FADE;
+        }
+    }
+    /* the pulse comparator output is delayed by one tick */
+    v->pulse_output = ((v->wav_accum >> 12) >= v->pulse_width) ? 0x0FFF : 0;
 }
 
 /*--- FILTER IMPLEMENTATION ---------------------------------------------------*/
@@ -653,13 +852,18 @@ static uint64_t _m6581_tick(m6581_t* sid, uint64_t pins) {
         }
     }
 
-    /* tick wave and envelope generators */
+    /* tick envelope generators, oscillators, hard sync, then waveform outputs */
     for (int i = 0; i < 3; i++) {
-        _m6581_voice_tick(sid, i);
+        _m6581_env_tick(&sid->voice[i]);
     }
-    /* handle voice synchronization */
+    for (int i = 0; i < 3; i++) {
+        _m6581_wave_tick(&sid->voice[i]);
+    }
     for (int i = 0; i < 3; i++) {
         _m6581_voice_sync(sid, i);
+    }
+    for (int i = 0; i < 3; i++) {
+        _m6581_wave_output(&sid->voice[i], &sid->voice[(i+2)%3]);
     }
     /* filter */
     int sum_filtered_outp = 0;
@@ -707,24 +911,25 @@ static uint64_t _m6581_read(m6581_t* sid, uint64_t pins) {
     uint8_t data;
     switch (reg) {
         case M6581_POT_X:
+            data = sid->pot_x;
+            break;
         case M6581_POT_Y:
-            /* FIXME: potentiometers */
-            data = 0;
-            sid->bus_value = 0;
+            data = sid->pot_y;
             break;
         case M6581_OSC3RAND:
-            /* FIXME */
-            sid->bus_value = 0;
-            data = sid->voice[2].wav_output >> 4;
+            data = (uint8_t)(sid->voice[2].osc3 >> 4);
             break;
         case M6581_ENV3:
-            sid->bus_value = 0;
-            data = sid->voice[2].env_cur_level;
+            data = (uint8_t)sid->voice[2].env3;
             break;
         default:
-            data = sid->bus_value;
-            break;
+            /* write-only or unused register: the value left on the data bus */
+            M6581_SET_DATA(pins, sid->bus_value);
+            return pins;
     }
+    /* a read of a read-only register refreshes the data bus */
+    sid->bus_value = data;
+    sid->bus_decay = M6581_BUS_TTL;
     M6581_SET_DATA(pins, data);
     return pins;
 }
@@ -734,7 +939,7 @@ static void _m6581_write(m6581_t* sid, uint64_t pins) {
     uint8_t reg = pins & M6581_ADDR_MASK;
     uint8_t data = M6581_GET_DATA(pins);
     sid->bus_value = data;
-    sid->bus_decay = 0x2000;
+    sid->bus_decay = M6581_BUS_TTL;
     switch (reg) {
         case M6581_V1_FREQ_LO:
             _m6581_set_freq_lo(&sid->voice[0], data);

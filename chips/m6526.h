@@ -40,9 +40,19 @@
     ## NOT IMPLEMENTED:
 
     - PC pin
-    - time of day clock
-    - serial port
-    - no external counter trigger via CNT pin
+    - no external counter trigger via CNT pin (timers)
+
+    ## TIME OF DAY CLOCK
+
+    The TOD clock counts pulses on the TOD pin (50 or 60 Hz, selected
+    by CRA bit 7), the system must toggle the M6526_TOD pin.
+
+    ## SERIAL PORT
+
+    In output mode the shift register is clocked by timer A underflows
+    (one bit per two underflows), the CNT and SP output pins are
+    available as M6526_CNT and M6526_SP. In input mode, bits are
+    shifted in from the SP pin on rising edges of the CNT input pin.
 
     ## LINKS:
     - https://ist.uwaterloo.ca/~schepers/MJK/cia6526.html
@@ -230,6 +240,30 @@ typedef struct {
     uint32_t pip;
 } m6526_timer_t;
 
+// time-of-day clock state
+typedef struct {
+    uint8_t time[4];    // 10ths, seconds, minutes, hours (BCD, bit 7 of hours: PM)
+    uint8_t alarm[4];   // alarm time, same layout
+    uint8_t latch[4];   // output latch, frozen from a read of hours until a read of 10ths
+    bool latched;       // output latch frozen
+    bool stopped;       // stopped by a write to hours, restarted by a write to 10ths
+    bool pin;           // last state of the TOD pin, to detect edges
+    uint8_t prescaler;  // counts TOD pin pulses (5 or 6 per 10th of a second)
+} m6526_tod_t;
+
+// serial port state
+typedef struct {
+    uint8_t sdr;        // serial data register
+    uint8_t shift;      // shift register
+    uint8_t count;      // output mode: timer A underflows left for the current byte (0: idle)
+                        // input mode: bits shifted in
+    bool pending;       // output mode: the SDR holds a byte not yet moved into the shift register
+    bool cnt;           // state of the CNT pin (output in output mode)
+    bool sp;            // state of the SP pin (output in output mode)
+    bool cnt_in;        // last state of the CNT input pin (input mode edge detection)
+    uint8_t irq_pip;    // delay pipeline for the serial port interrupt flag
+} m6526_sp_t;
+
 // interrupt state
 typedef struct {
     uint8_t imr;            // interrupt mask
@@ -254,6 +288,8 @@ typedef struct {
     m6526_timer_t ta;
     m6526_timer_t tb;
     m6526_int_t intr;
+    m6526_tod_t tod;
+    m6526_sp_t sp;
     uint64_t pins;
 } m6526_t;
 
@@ -316,9 +352,27 @@ static void _m6526_init_interrupt(m6526_int_t* intr) {
     intr->flag = false;
 }
 
+static void _m6526_init_tod(m6526_tod_t* tod) {
+    /* at power-on and reset the clock is stopped and reads 01:00:00.0,
+       the alarm is 00:00:00.0
+    */
+    memset(tod, 0, sizeof(*tod));
+    tod->time[3] = 0x01;
+    tod->stopped = true;
+}
+
+static void _m6526_init_sp(m6526_sp_t* sp) {
+    memset(sp, 0, sizeof(*sp));
+    sp->cnt = true;
+    sp->sp = true;
+    sp->cnt_in = true;
+}
+
 void m6526_init(m6526_t* c) {
     CHIPS_ASSERT(c);
     memset(c, 0, sizeof(*c));
+    _m6526_init_tod(&c->tod);
+    _m6526_init_sp(&c->sp);
     _m6526_init_port(&c->pa);
     _m6526_init_port(&c->pb);
     _m6526_init_timer(&c->ta);
@@ -335,6 +389,8 @@ void m6526_reset(m6526_t* c) {
     _m6526_init_timer(&c->ta);
     _m6526_init_timer(&c->tb);
     _m6526_init_interrupt(&c->intr);
+    _m6526_init_tod(&c->tod);
+    _m6526_init_sp(&c->sp);
     c->pins = 0;
 }
 
@@ -396,6 +452,9 @@ static inline uint64_t _m6526_write_port_pins(m6526_t* c, uint64_t pins) {
     c->pa.pins = _m6526_port_pins(&c->pa);
     c->pb.pins = _m6526_merge_pb67(c, _m6526_port_pins(&c->pb));
     M6526_SET_PAB(pins, c->pa.pins, c->pb.pins);
+    if (M6526_TA_SPMODE_OUTPUT(c->ta.cr)) {
+        pins = (pins & ~(M6526_CNT|M6526_SP)) | (c->sp.cnt ? M6526_CNT : 0) | (c->sp.sp ? M6526_SP : 0);
+    }
     return pins;
 }
 
@@ -500,7 +559,7 @@ static uint64_t _m6526_update_irq(m6526_t* c, uint64_t pins) {
     }
     c->intr.flag = 0 != (pins & M6526_FLAG);
 
-    /* FIXME: ALARM, SP interrupt conditions */
+    /* (ALARM and SP interrupt flags are set in _m6526_tick_tod() and _m6526_tick_sp()) */
 
     /* handle main interrupt bit: the delayed clear from a read two cycles ago
        first, so that an interrupt triggered in this cycle still wins
@@ -523,6 +582,185 @@ static uint64_t _m6526_update_irq(m6526_t* c, uint64_t pins) {
         pins &= ~M6526_IRQ;
     }
     return pins;
+}
+
+/*--- time-of-day clock implementation ---*/
+
+/* The digits are binary counters with a carry on a direct comparison by
+   value, so "invalid" BCD values count up within the bits of a digit.
+*/
+static void _m6526_tod_check_alarm(m6526_t* c) {
+    if (0 == memcmp(c->tod.time, c->tod.alarm, 4)) {
+        c->intr.icr |= (1<<2);
+    }
+}
+
+static void _m6526_tod_inc(m6526_tod_t* tod) {
+    // 10ths of seconds
+    uint8_t t = tod->time[0];
+    if (t != 0x09) {
+        tod->time[0] = (t + 1) & 0x0F;
+        return;
+    }
+    tod->time[0] = 0;
+    // seconds and minutes: low digit 4 bits, high digit 3 bits
+    for (int i = 1; i <= 2; i++) {
+        t = tod->time[i];
+        uint8_t lo = t & 0x0F;
+        uint8_t hi = (t >> 4) & 0x07;
+        bool carry = false;
+        if (lo == 9) {
+            lo = 0;
+            hi = (hi + 1) & 0x07;
+            if (hi == 6) {
+                hi = 0;
+                carry = true;
+            }
+        }
+        else {
+            lo = (lo + 1) & 0x0F;
+        }
+        tod->time[i] = (hi << 4) | lo;
+        if (!carry) {
+            return;
+        }
+    }
+    // hours: low digit 4 bits, high digit 1 bit, 12 -> 1, 11 -> 12 flips AM/PM
+    uint8_t pm = tod->time[3] & 0x80;
+    t = tod->time[3] & 0x1F;
+    if (t == 0x12) {
+        t = 0x01;
+    }
+    else if (t == 0x09) {
+        t = 0x10;
+    }
+    else {
+        t = (t & 0x10) | ((t + 1) & 0x0F);
+    }
+    if (t == 0x12) {
+        pm ^= 0x80;
+    }
+    tod->time[3] = pm | t;
+}
+
+static void _m6526_tick_tod(m6526_t* c, uint64_t pins) {
+    const bool pin = 0 != (pins & M6526_TOD);
+    if (pin && !c->tod.pin) {
+        // rising edge on the TOD pin: divide by 5 (50 Hz) or 6 (60 Hz)
+        c->tod.prescaler = (c->tod.prescaler + 1) & 7;
+        if (c->tod.prescaler == (M6526_TA_TODIN_50HZ(c->ta.cr) ? 5 : 6)) {
+            c->tod.prescaler = 0;
+            if (!c->tod.stopped) {
+                _m6526_tod_inc(&c->tod);
+                _m6526_tod_check_alarm(c);
+            }
+        }
+    }
+    c->tod.pin = pin;
+}
+
+static uint8_t _m6526_read_tod(m6526_t* c, int index) {
+    if (index == 3) {
+        // reading hours latches all registers...
+        if (!c->tod.latched) {
+            c->tod.latched = true;
+            memcpy(c->tod.latch, c->tod.time, 4);
+        }
+    }
+    const uint8_t data = c->tod.latched ? c->tod.latch[index] : c->tod.time[index];
+    if (index == 0) {
+        // ...until 10ths are read
+        c->tod.latched = false;
+    }
+    return data;
+}
+
+static void _m6526_write_tod(m6526_t* c, int index, uint8_t data) {
+    static const uint8_t mask[4] = { 0x0F, 0x7F, 0x7F, 0x9F };
+    data &= mask[index];
+    if (M6526_TB_ALARM_ALARM(c->tb.cr)) {
+        c->tod.alarm[index] = data;
+    }
+    else {
+        if (index == 3) {
+            // a write to hours stops the clock, writing 12 flips AM/PM
+            c->tod.stopped = true;
+            if ((data & 0x1F) == 0x12) {
+                data ^= 0x80;
+            }
+        }
+        else if (index == 0) {
+            // a write to 10ths (re-)starts it
+            if (c->tod.stopped) {
+                c->tod.stopped = false;
+                c->tod.prescaler = 0;
+            }
+        }
+        c->tod.time[index] = data;
+    }
+    _m6526_tod_check_alarm(c);
+}
+
+/*--- serial port implementation ---*/
+static void _m6526_tick_sp(m6526_t* c, uint64_t pins) {
+    m6526_sp_t* sp = &c->sp;
+    if (M6526_TA_SPMODE_OUTPUT(c->ta.cr)) {
+        // output mode: shift register clocked by timer A underflows, each
+        // underflow toggles CNT, a bit is shifted out (MSB first) on each
+        // falling CNT edge
+        if (c->ta.t_out) {
+            if ((sp->count == 0) && sp->pending) {
+                // an idle shift register loads the SDR on an underflow
+                sp->shift = sp->sdr;
+                sp->pending = false;
+                sp->count = 16;
+            }
+            if (sp->count > 0) {
+                sp->count--;
+                sp->cnt = !sp->cnt;
+                if (!sp->cnt) {
+                    sp->sp = 0 != (sp->shift & 0x80);
+                    sp->shift <<= 1;
+                    if (sp->count == 1) {
+                        // last bit is out: the interrupt flag follows 4 ticks
+                        // later (VICE testprogs CIA/shiftregister/cia-sdr-init,
+                        // cia-sdr-delay)
+                        sp->irq_pip |= (1<<4);
+                    }
+                }
+                else if ((sp->count == 0) && sp->pending) {
+                    // continuous transfer: the next byte follows directly
+                    sp->shift = sp->sdr;
+                    sp->pending = false;
+                    sp->count = 16;
+                }
+            }
+        }
+    }
+    else {
+        // input mode: shift in the SP pin on rising CNT edges
+        const bool cnt = 0 != (pins & M6526_CNT);
+        if (cnt && !sp->cnt_in) {
+            sp->shift = (sp->shift << 1) | ((pins & M6526_SP) ? 1 : 0);
+            if (++sp->count == 8) {
+                sp->count = 0;
+                sp->sdr = sp->shift;
+                sp->irq_pip |= (1<<4);
+            }
+        }
+        sp->cnt_in = cnt;
+    }
+    if (sp->irq_pip & 1) {
+        c->intr.icr |= (1<<3);
+    }
+    sp->irq_pip >>= 1;
+}
+
+static inline void _m6526_write_sdr(m6526_t* c, uint8_t data) {
+    c->sp.sdr = data;
+    if (M6526_TA_SPMODE_OUTPUT(c->ta.cr)) {
+        c->sp.pending = true;
+    }
 }
 
 /*--- timer implementation ---*/
@@ -629,10 +867,28 @@ static uint64_t _m6526_tick(m6526_t* c, uint64_t pins) {
     _m6526_read_port_pins(c, pins);
     _m6526_tick_timer(&c->ta);
     _m6526_tick_timer(&c->tb);
+    _m6526_tick_sp(c, pins);
+    _m6526_tick_tod(c, pins);
     pins = _m6526_update_irq(c, pins);
     pins = _m6526_write_port_pins(c, pins);
     _m6526_tick_pipeline(c);
     return pins;
+}
+
+static inline void _m6526_write_cra(m6526_t* c, uint8_t data) {
+    if ((data ^ c->ta.cr) & (1<<6)) {
+        // serial port direction change aborts a transfer
+        c->sp.count = 0;
+        c->sp.pending = false;
+        c->sp.cnt = true;
+    }
+    else if (M6526_FORCE_LOAD(data)) {
+        // a timer A force load restarts the serial clock (VICE testprogs
+        // CIA/shiftregister/cia-sdr-load: a byte written after a force load
+        // takes as long as one written to an idle shift register)
+        c->sp.count = 0;
+        c->sp.cnt = true;
+    }
 }
 
 static inline void _m6526_write_cr(m6526_timer_t* t, uint8_t data) {
@@ -673,6 +929,15 @@ static uint8_t _m6526_read(m6526_t* c, uint8_t addr) {
             break;
         case M6526_REG_ICR:
             data = _m6526_read_icr(c);
+            break;
+        case M6526_REG_TOD10TH:
+        case M6526_REG_TODSEC:
+        case M6526_REG_TODMIN:
+        case M6526_REG_TODHR:
+            data = _m6526_read_tod(c, addr - M6526_REG_TOD10TH);
+            break;
+        case M6526_REG_SDR:
+            data = c->sp.sdr;
             break;
         case M6526_REG_CRA:
             /* force-load bit always returns zero */
@@ -737,10 +1002,20 @@ static void _m6526_write(m6526_t* c, uint8_t addr, uint8_t data) {
                 _M6526_PIP_SET(c->tb.pip, M6526_PIP_TIMER_LOAD, 1);
             }
             break;
+        case M6526_REG_TOD10TH:
+        case M6526_REG_TODSEC:
+        case M6526_REG_TODMIN:
+        case M6526_REG_TODHR:
+            _m6526_write_tod(c, addr - M6526_REG_TOD10TH, data);
+            break;
+        case M6526_REG_SDR:
+            _m6526_write_sdr(c, data);
+            break;
         case M6526_REG_ICR:
             _m6526_write_icr(c, data);
             break;
         case M6526_REG_CRA:
+            _m6526_write_cra(c, data);
             _m6526_write_cr(&c->ta, data);
             break;
         case M6526_REG_CRB:

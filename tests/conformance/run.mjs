@@ -73,7 +73,7 @@ function prog1(suite, core, exe, argv) {
 }
 
 if (want('sst-z80')) await sstSuite('SST z80 v1', 'z80.h', 'z80', bin('sst-z80', 'sst-z80.c'), path.join(vectors, 'z80', 'v1'));
-if (want('sst-6502')) await sstSuite('SST 6502 v1 (NMOS, all 256)', 'm6502.h', '6502', bin('sst-m6502', 'sst-6502.c'), path.join(vectors, '65x02', '6502', 'v1'));
+if (want('sst-6502')) await sstSuite('SST 6502 v1 (NMOS, all 256)', 'm6502.h', '6502', bin('sst-m6502', 'sst-6502.c', ['-DM6502_ANE_MAGIC=0xEE']), path.join(vectors, '65x02', '6502', 'v1'));
 if (want('sst-w65c02')) await sstSuite('SST wdc65c02 v1', 'w65c02.h', '6502', bin('sst-w65c02', 'sst-6502.c', ['-DSST_W65C02']), path.join(vectors, '65x02', 'wdc65c02', 'v1'));
 
 if (want('zex') || want('z80test')) {

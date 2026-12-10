@@ -341,6 +341,7 @@ typedef struct {
     uint8_t opcode;     // current opcode
     uint8_t hlx_idx;    // index into hlx[] for mapping hl to ix or iy (0: hl, 1: ix, 2: iy)
     bool prefix_active; // true if any prefix currently active (only needed in z80_opdone())
+    uint8_t ld_a_ir;    // NMOS LD A,I/LD A,R P/V quirk: bit 0: no interrupt pending at the ED prefix, bit 1: LD A,I/R
     uint64_t pins;      // last pin state, used for NMI detection
     uint64_t int_bits;  // track INT and NMI state
     union { struct { uint8_t pcl; uint8_t pch; }; uint16_t pc; };
@@ -1000,6 +1001,11 @@ static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
     cpu->qpage = Z80_QPAGE_MAIN;
     cpu->hlx_idx = 0;
     cpu->prefix_active = false;
+    // NMOS Z80: when an interrupt that became pending during LD A,I or
+    // LD A,R (after the ED prefix) is accepted right after it, the P/V flag
+    // (IFF2) reads as 0 (Arnold acid test z80tests/cpu "ld a,r/ld a,i p/v int")
+    const bool ld_a_ir = (cpu->ld_a_ir == 3);
+    cpu->ld_a_ir = 0;
     // shortcut no interrupts requested
     if (cpu->int_bits == 0) {
         cpu->step = Z80_M1_T2;
@@ -1009,6 +1015,9 @@ static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
         cpu->step = Z80_NMI_STEP;
         cpu->qpage = Z80_QPAGE_NONE;
         cpu->int_bits = 0;
+        if (ld_a_ir) {
+            cpu->f &= ~Z80_PF;
+        }
         if (pins & Z80_HALT) {
             pins &= ~Z80_HALT;
             cpu->pc++;
@@ -1029,6 +1038,9 @@ static inline uint64_t _z80_fetch(z80_t* cpu, uint64_t pins) {
             }
             cpu->int_bits = 0;
             cpu->qpage = Z80_QPAGE_NONE;
+            if (ld_a_ir) {
+                cpu->f &= ~Z80_PF;
+            }
             if (pins & Z80_HALT) {
                 pins &= ~Z80_HALT;
                 cpu->pc++;
@@ -1083,6 +1095,7 @@ static inline uint64_t _z80_fetch_fd(z80_t* cpu, uint64_t pins) {
 }
 
 static inline uint64_t _z80_fetch_ed(z80_t* cpu, uint64_t pins) {
+    cpu->ld_a_ir = (cpu->int_bits == 0) ? 1 : 0;
     cpu->step = Z80_ED_M1_T2;
     cpu->qpage = Z80_QPAGE_ED;
     cpu->hlx_idx = 0;
@@ -2413,7 +2426,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1279: _goto(1280); // LD (nn),DE (11)
         case 1280: _fetch(); // LD (nn),DE (12)
         case 1281: pins=_z80_fetch(cpu,pins);cpu->iff1=cpu->iff2;goto step_to; // RETI (6)
-        case 1282: cpu->a=cpu->i;cpu->f=_z80_sziff2_flags(cpu, cpu->i);_fetch(); // LD A,I (1)
+        case 1282: cpu->a=cpu->i;cpu->f=_z80_sziff2_flags(cpu, cpu->i);cpu->ld_a_ir|=2;_fetch(); // LD A,I (1)
         case 1283: _goto(1284); // IN E,(C) (1)
         case 1284: _wait();_ioread(cpu->bc);_goto(1285); // IN E,(C) (2)
         case 1285: cpu->dlatch=_gd();cpu->wz=cpu->bc+1;_goto(1286); // IN E,(C) (3)
@@ -2442,7 +2455,7 @@ uint64_t z80_tick(z80_t* cpu, uint64_t pins) {
         case 1308: cpu->d=_gd();_goto(1309); // LD DE,(nn) (11)
         case 1309: _fetch(); // LD DE,(nn) (12)
         case 1310: pins=_z80_fetch(cpu,pins);cpu->iff1=cpu->iff2;goto step_to; // RETI (6)
-        case 1311: cpu->a=cpu->r;cpu->f=_z80_sziff2_flags(cpu, cpu->r);_fetch(); // LD A,R (1)
+        case 1311: cpu->a=cpu->r;cpu->f=_z80_sziff2_flags(cpu, cpu->r);cpu->ld_a_ir|=2;_fetch(); // LD A,R (1)
         case 1312: _goto(1313); // IN H,(C) (1)
         case 1313: _wait();_ioread(cpu->bc);_goto(1314); // IN H,(C) (2)
         case 1314: cpu->dlatch=_gd();cpu->wz=cpu->bc+1;_goto(1315); // IN H,(C) (3)

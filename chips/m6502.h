@@ -708,6 +708,22 @@ void m6502_snapshot_onload(m6502_t* snapshot, m6502_t* sys) {
 /* set N and Z flags depending on value */
 #define _NZ(v) c->P=((c->P&~(M6502_NF|M6502_ZF))|((v&0xFF)?(v&M6502_NF):M6502_ZF))
 
+/* 'magic constants' of the unstable ANE (XAA) and LXA (LAX #imm) opcodes:
+   chip- and temperature-dependent on real 6502/6510s. The defaults are the
+   values the analysed C64 software needs (VICE testprogs CPU/ane and CPU/lax):
+   ANE $EF, or $EE when the operand read follows a RDY stall, LXA $EE.
+   (SingleStepTests 6502 v1 was recorded with $EE for both.)
+*/
+#ifndef M6502_ANE_MAGIC
+#define M6502_ANE_MAGIC (0xEF)
+#endif
+#ifndef M6502_ANE_MAGIC_RDY
+#define M6502_ANE_MAGIC_RDY (0xEE)
+#endif
+#ifndef M6502_LXA_MAGIC
+#define M6502_LXA_MAGIC (0xEE)
+#endif
+
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable:4244)   /* conversion from 'uint16_t' to 'uint8_t', possible loss of data */
@@ -2030,7 +2046,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0x8A<<3)|7: assert(false);break;
     /* ANE # (undoc) */
         case (0x8B<<3)|0: _SA(c->PC++);break;
-        case (0x8B<<3)|1: c->A=(c->A|0xEE)&c->X&_GD();_NZ(c->A);_FETCH();break;
+        case (0x8B<<3)|1: c->A=(c->A|((c->PINS&M6502_RDY)?M6502_ANE_MAGIC_RDY:M6502_ANE_MAGIC))&c->X&_GD();_NZ(c->A);_FETCH();break;
         case (0x8B<<3)|2: assert(false);break;
         case (0x8B<<3)|3: assert(false);break;
         case (0x8B<<3)|4: assert(false);break;
@@ -2318,7 +2334,7 @@ uint64_t m6502_tick(m6502_t* c, uint64_t pins) {
         case (0xAA<<3)|7: assert(false);break;
     /* LXA # (undoc) */
         case (0xAB<<3)|0: _SA(c->PC++);break;
-        case (0xAB<<3)|1: c->A=c->X=(c->A|0xEE)&_GD();_NZ(c->A);_FETCH();break;
+        case (0xAB<<3)|1: c->A=c->X=(c->A|M6502_LXA_MAGIC)&_GD();_NZ(c->A);_FETCH();break;
         case (0xAB<<3)|2: assert(false);break;
         case (0xAB<<3)|3: assert(false);break;
         case (0xAB<<3)|4: assert(false);break;
