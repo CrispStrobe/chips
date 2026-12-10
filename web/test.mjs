@@ -87,11 +87,12 @@ function c64Kernal() {
   a.db(0xAD, 0x01, 0xDC, 0x8D, 0x00, 0xC0);     // LDA $DC01; STA $C000
   a.db(0x4C, 'kloop');
   a.label('rti').db(0x40);
+  a.label('nmi').db(0xEE, 0x02, 0xC0, 0x40);    // INC $C002; RTI (counts NMIs)
   const code = a.build();
   const rom = new Uint8Array(0x2000);
   rom.set(code, 0);
   const vec = (addr, v) => { rom[addr - 0xE000] = v & 0xff; rom[addr - 0xE000 + 1] = v >> 8; };
-  vec(0xFFFA, a.labels.rti); vec(0xFFFC, 0xE000); vec(0xFFFE, a.labels.rti);
+  vec(0xFFFA, a.labels.nmi); vec(0xFFFC, 0xE000); vec(0xFFFE, a.labels.rti);
   return { rom, labels: a.labels };
 }
 function c64Chars() {           // 4 KB char ROM: char 1 = solid 8x8 block
@@ -131,6 +132,33 @@ function c64Chars() {           // 4 KB char ROM: char 1 = solid 8x8 block
     M._bw_key_up(h, 'A'.charCodeAt(0));
     frames(h, 3);
     assert.equal(M._bw_mem_read(h, 0xC000), 0xFF, 'released');
+  });
+  test('C64: joystick port 1 reaches CIA-1 port B, port 2 port A', () => {
+    M._bw_joystick(h, 0x11, 0);                  // port 1: up + fire
+    frames(h, 1);
+    assert.equal(M._bw_mem_read(h, 0xC000), 0xEE);
+    M._bw_joystick(h, 0, 0);
+    frames(h, 1);
+    assert.equal(M._bw_mem_read(h, 0xC000), 0xFF);
+  });
+  test('C64: RESTORE (bw_c64_restore) raises one NMI per press', () => {
+    const n0 = M._bw_mem_read(h, 0xC002);
+    M._bw_c64_restore(h, 1); frames(h, 2); M._bw_c64_restore(h, 0); frames(h, 2);
+    assert.equal(M._bw_mem_read(h, 0xC002), (n0 + 1) & 0xFF);
+    M._bw_key_down(h, 0xFF); frames(h, 2); M._bw_key_up(h, 0xFF); frames(h, 2);
+    assert.equal(M._bw_mem_read(h, 0xC002), (n0 + 2) & 0xFF);
+  });
+  test('C64: bw_dev_state reports VIC-II and CIA registers', () => {
+    const p = M._malloc(128);
+    assert.equal(M._bw_dev_state(h, p, 128), 96);
+    const d = M.HEAPU8.subarray(p, p + 96);
+    assert.equal(d[0x20] & 15, 2, 'border');
+    assert.equal(d[0x21] & 15, 6, 'background 0');
+    assert.equal(d[0x18], 0x14, 'memory pointers');
+    assert.equal(d[48] & 7, 7, 'CPU port: I/O + KERNAL + BASIC lines high');
+    assert.equal(d[51], 0xFF, 'CIA-1 DDRA');
+    assert.equal(d[53], 0x00, 'CIA-1 DDRB');
+    M._free(p);
   });
   test('C64: breakpoint + single step stop at instruction boundaries', () => {
     M._bw_set_breakpoint(h, labels.kloop);
@@ -226,6 +254,25 @@ function cpcOs() {
     M._bw_key_up(h, 'a'.charCodeAt(0));
     frames(h, 3);
     assert.equal(M._bw_mem_read(h, 0x4001), 0xFF);
+  });
+  test('CPC: joystick leaves SPACE and the cursor keys on the keyboard', () => {
+    M._bw_joystick(h, 0x10, 0);
+    M._bw_key_down(h, 0x20);                     // SPACE: row 5, bit 7
+    assert.equal(M._bw_kbd_scan(h, 1 << 5), 1 << 7);
+    M._bw_key_up(h, 0x20);
+    M._bw_joystick(h, 0, 0);
+    frames(h, 3);
+  });
+  test('CPC: bw_dev_state reports CRTC, gate array and PSG', () => {
+    const p = M._malloc(64);
+    assert.equal(M._bw_dev_state(h, p, 64), 64);
+    const d = M.HEAPU8.subarray(p, p + 64);
+    assert.equal(d[1], 40, 'CRTC R1');
+    assert.equal(d[6], 25, 'CRTC R6');
+    assert.equal(d[20] & 3, 1, 'mode 1');
+    assert.equal(d[21], 12, 'border colour');
+    assert.equal(d[22], 4, 'ink 0'); assert.equal(d[25], 10, 'ink 3');
+    M._free(p);
   });
   test('CPC: breakpoint stops at loop head, registers readable', () => {
     M._bw_set_breakpoint(h, labels.kloop);
