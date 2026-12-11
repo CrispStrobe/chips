@@ -122,6 +122,19 @@ directory.
 rerun the tests above. Our fixes are written to be upstreamable in principle, but this fork
 does not open issues or pull requests upstream.
 
+## Open work (checkpoint 2026-12-11)
+
+The cross-repository handoff is Brickwright's [docs/RETRO-MACHINES.md](https://github.com/CrispStrobe/brickwright/blob/main/docs/RETRO-MACHINES.md) (tasks T-H1, T-H2).
+
+- **Draft PR #6 (CPC):** 8255 modes 1 and 2, port C input levels, UM6845R VSYNC clocked by HSYNC.
+- **Draft PR #7 (C64):** TOD alarm edge trigger and prescaler wrap; VIC-II phi1 bus on open I/O.
+- **Still failing:**
+  - CIA serial-port per-cycle sweeps (`cia-sdr-icr`), `irqdma` timing;
+  - VIC-II sprite gap/x/y;
+  - SID combined-waveform values.
+
+A fix is done when its test passes with no regression across the full VICE and Arnold sets. It must be listed in `web/build.sh` `local_patches`, in `web/NOTICE` and in the tables above. The CPC and C64 stacks must still pass: open-cpc-firmware 73/73, crispbasic `rom/cpc` 26/26 and Compact C64, and Pascual's `test_bw_fixes` 45/45.
+
 ## Licence
 
 zlib/libpng, as upstream: see `LICENSE`. Copyright (c) 2018 Andre Weissflog for the upstream
