@@ -574,6 +574,7 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
         communication takes place starting with the first read access.
     */
     bool cpu_io_access = false;
+    bool open_io_access = false;
     bool color_ram_access = false;
     bool mem_access = false;
     uint64_t vic_pins = pins & M6502_PIN_MASK;
@@ -605,6 +606,10 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
                 else if (addr < 0xDE00) {
                     // CIA-2 (DD00..DDFF)
                     cia2_pins |= M6526_CS;
+                }
+                else {
+                    // DE00..DFFF: I/O 1/2 without a cartridge
+                    open_io_access = true;
                 }
             }
             else {
@@ -738,6 +743,13 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
     if (cpu_io_access) {
         // ...the integrated IO port in the M6510 CPU at addresses 0 and 1
         pins = m6510_iorq(&sys->cpu, pins);
+    }
+    else if (open_io_access) {
+        // nothing drives the bus: a read sees the byte the VIC-II fetched
+        // in the first clock phase (VICE testprogs VICII/phi1timing)
+        if (pins & M6502_RW) {
+            M6502_SET_DATA(pins, sys->vic.phi1_data);
+        }
     }
     else if (color_ram_access) {
         if (pins & M6502_RW) {
