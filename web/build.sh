@@ -65,6 +65,8 @@ manifest = {
         "chips/z80.h: NMOS LD A,I / LD A,R P/V=0 when an interrupt is accepted right after (Arnold z80tests/cpu)",
         "chips/mc6845.h: UM6845R status register light pen flag (Arnold crtc/type1ctrl)",
         "systems/cpc.h: PPI port A floats &FF unless the PSG drives it (read mode, chip selected) (Arnold ppi, psg)",
+        "chips/i8255.h: modes 1 and 2 (strobed / bidirectional) with the port C handshake and status bits; systems/cpc.h: CPC port C input levels (Arnold ppi.bin)",
+        "chips/mc6845.h: UM6845R VSYNC width counter clocked by HSYNC (no end with HSYNC width 0) (Arnold ppi.bin)",
     ],
 }
 json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=2)

@@ -628,7 +628,12 @@ static inline void _mc6845_scanline(mc6845_t* c) {
         c->ma_store = (c->start_addr_hi<<8) | c->start_addr_lo;
         c->ma_row_start = c->ma_store;
     }
-    if (c->vs) {
+    /* UM6845R: the VSYNC width counter is clocked by HSYNC; with a HSYNC
+       width of 0 (R3 bits 0..3) no HSYNC is generated and VSYNC does not
+       end (Arnold acid test ppi.bin "port b read (vsync on)")
+    */
+    const bool vs_clock = !((c->type == MC6845_TYPE_UM6845R) && (_mc6845_hswidth(c) == 0));
+    if (c->vs && vs_clock) {
         _mc6845_co_cmp_vswidth(c);
         c->vsync_ctr++;
         if (c->co_vswidth) {
