@@ -70,6 +70,8 @@ generated, the fix is in the generator under `codegen/`, not only in the header.
 | `systems/c64.h` | 50 Hz TOD input; light pen wired from CIA-1 port B bit 4 | VICE testprogs |
 | `chips/m6569.h` | VIC-II light pen, and sprite collision registers latched one cycle later | VICE `VICII/lp-*`, `spritecollisions` |
 | `chips/mc6845.h` | UM6845R (CRTC type 1) light pen status flag | Arnold `crtc/type1ctrl` |
+| `chips/i8255.h` | 8255 modes 1 and 2 (strobed and bidirectional) with the port C handshake/status bits; CPC port C input levels in `systems/cpc.h` | Arnold `ppi` |
+| `chips/mc6845.h` | UM6845R VSYNC width counter clocked by HSYNC (VSYNC does not end with HSYNC width 0) | Arnold `ppi` |
 
 The SID model follows published measurements of real 6581 chips; no code was taken from
 GPL-licensed emulators.
@@ -99,7 +101,7 @@ Results on `bw-web` (December 2026):
 | `w65c02.h` | SingleStepTests 65C02, Dormann incl. 65C02 extended | 254/254, pass |
 | C64 | Lorenz 2.15 | 261/263 (`mmu`, `mmufetch` compare original Commodore ROM bytes) |
 | C64 | VICE testprogs, decided entries | 602/678 (was 502/662) |
-| CPC | Arnold acid tests, applicable sub-tests | 330/335 (was 324/335) |
+| CPC | Arnold acid tests, applicable sub-tests | 335/335 (was 324/335) |
 
 ## Building and testing
 

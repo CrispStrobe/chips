@@ -27,11 +27,11 @@
                   |           |<-> PC7
                   +-----------+
 
-    NOT IMPLEMENTED:
-        - mode 1 (strobed input/output)
-        - mode 2 (bi-directional bus)
-        - interrupts
-        - input latches
+    Modes 0, 1 (strobed input/output) and 2 (bi-directional bus on port A)
+    are implemented, including the port C handshake/status bits (STB, IBF,
+    ACK, OBF, INTR, INTE). Handshake inputs are sampled when i8255_tick()
+    is called. NOT IMPLEMENTED: input latches in mode 0 (ports read the
+    current pin state).
 
     FIXME: documentation
 
@@ -248,12 +248,25 @@ extern "C" {
 
 /* i8255 port state */
 typedef struct {
-    uint8_t outp;   /* output latch (FIXME: input latch) */
+    uint8_t outp;   /* output latch */
+    uint8_t inp;    /* input latch (mode 1/2 strobed input) */
 } i8255_port_t;
+
+/* mode 1/2 handshake state of one group (A or B) */
+typedef struct {
+    bool ibf;       /* input buffer full */
+    bool obf;       /* output buffer full (the OBF pin is active-low) */
+    bool intr;      /* interrupt request */
+    bool inte_in;   /* interrupt enable, input side (A: PC4, B: PC2) */
+    bool inte_out;  /* interrupt enable, output side (A: PC6, B: PC2) */
+    bool stb;       /* last STB pin level (active-low) */
+    bool ack;       /* last ACK pin level (active-low) */
+} i8255_handshake_t;
 
 /* i8255 state */
 typedef struct {
     i8255_port_t pa, pb, pc;
+    i8255_handshake_t ha, hb;
     uint8_t control;
     uint64_t pins;
 } i8255_t;
@@ -307,6 +320,154 @@ void i8255_reset(i8255_t* ppi) {
                    I8255_CTRL_B_INPUT|
                    I8255_CTRL_A_INPUT;
     ppi->pa.outp = 0;
+    ppi->pb.outp = 0;
+    ppi->pc.outp = 0;
+    ppi->ha = ppi->hb = (i8255_handshake_t){ .stb = true, .ack = true };
+}
+
+/* group A mode: 0, 1 or 2; group B mode: 0 or 1 */
+static inline int _i8255_mode_a(const i8255_t* ppi) {
+    return (ppi->control & (1<<6)) ? 2 : ((ppi->control & (1<<5)) ? 1 : 0);
+}
+
+static inline int _i8255_mode_b(const i8255_t* ppi) {
+    return (ppi->control & I8255_CTRL_BCLO_MODE) ? 1 : 0;
+}
+
+static inline bool _i8255_a_input(const i8255_t* ppi) {
+    return (ppi->control & I8255_CTRL_A) == I8255_CTRL_A_INPUT;
+}
+
+static inline bool _i8255_b_input(const i8255_t* ppi) {
+    return (ppi->control & I8255_CTRL_B) == I8255_CTRL_B_INPUT;
+}
+
+/* port C bits used as handshake/status lines by groups in mode 1 or 2 */
+static uint8_t _i8255_pc_ctrl_mask(const i8255_t* ppi) {
+    uint8_t m = 0;
+    switch (_i8255_mode_a(ppi)) {
+        case 1: m |= _i8255_a_input(ppi) ? 0x38 : 0xC8; break;    /* PC3..5 / PC3,6,7 */
+        case 2: m |= 0xF8; break;                                   /* PC3..7 */
+        default: break;
+    }
+    if (_i8255_mode_b(ppi)) {
+        m |= 0x07;                                                  /* PC0..2 */
+    }
+    return m;
+}
+
+/* port C bits that are plain outputs (latch drives the pin) */
+static uint8_t _i8255_pc_out_mask(const i8255_t* ppi) {
+    uint8_t m = 0;
+    if ((ppi->control & I8255_CTRL_CHI) == I8255_CTRL_CHI_OUTPUT) {
+        m |= 0xF0;
+    }
+    if ((ppi->control & I8255_CTRL_CLO) == I8255_CTRL_CLO_OUTPUT) {
+        m |= 0x0F;
+    }
+    return m & ~_i8255_pc_ctrl_mask(ppi);
+}
+
+/* port C handshake outputs (IBF, OBF, INTR) as pin levels, and their mask */
+static uint8_t _i8255_pc_hs_out(const i8255_t* ppi, uint8_t* mask) {
+    uint8_t v = 0, m = 0;
+    const int ma = _i8255_mode_a(ppi);
+    if (ma) {
+        m |= 1<<3; if (ppi->ha.intr) { v |= 1<<3; }
+        if ((ma == 2) || _i8255_a_input(ppi)) {
+            m |= 1<<5; if (ppi->ha.ibf) { v |= 1<<5; }
+        }
+        if ((ma == 2) || !_i8255_a_input(ppi)) {
+            m |= 1<<7; if (!ppi->ha.obf) { v |= 1<<7; }
+        }
+    }
+    if (_i8255_mode_b(ppi)) {
+        m |= (1<<0)|(1<<1);
+        if (ppi->hb.intr) { v |= 1<<0; }
+        if (_i8255_b_input(ppi)) { if (ppi->hb.ibf) { v |= 1<<1; } }
+        else { if (!ppi->hb.obf) { v |= 1<<1; } }
+    }
+    *mask = m;
+    return v;
+}
+
+/* port C as read by the CPU: status word for mode 1/2 groups */
+static uint8_t _i8255_read_pc(const i8255_t* ppi, uint8_t pins) {
+    const uint8_t out_mask = _i8255_pc_out_mask(ppi);
+    uint8_t data = (pins & ~out_mask) | (ppi->pc.outp & out_mask);
+    uint8_t hs_mask;
+    const uint8_t hs = _i8255_pc_hs_out(ppi, &hs_mask);
+    data = (data & ~hs_mask) | hs;
+    /* the STB/ACK input positions read back the INTE flags */
+    const int ma = _i8255_mode_a(ppi);
+    if (ma) {
+        if ((ma == 2) || _i8255_a_input(ppi)) {
+            data = (data & ~(1<<4)) | (ppi->ha.inte_in ? (1<<4) : 0);
+        }
+        if ((ma == 2) || !_i8255_a_input(ppi)) {
+            data = (data & ~(1<<6)) | (ppi->ha.inte_out ? (1<<6) : 0);
+        }
+    }
+    if (_i8255_mode_b(ppi)) {
+        const bool inte = _i8255_b_input(ppi) ? ppi->hb.inte_in : ppi->hb.inte_out;
+        data = (data & ~(1<<2)) | (inte ? (1<<2) : 0);
+    }
+    return data;
+}
+
+static void _i8255_update_intr(i8255_t* ppi) {
+    const int ma = _i8255_mode_a(ppi);
+    if (ma == 1) {
+        ppi->ha.intr = _i8255_a_input(ppi) ? (ppi->ha.inte_in && ppi->ha.ibf) : (ppi->ha.inte_out && !ppi->ha.obf);
+    }
+    else if (ma == 2) {
+        ppi->ha.intr = (ppi->ha.inte_in && ppi->ha.ibf) || (ppi->ha.inte_out && !ppi->ha.obf);
+    }
+    if (_i8255_mode_b(ppi)) {
+        ppi->hb.intr = _i8255_b_input(ppi) ? (ppi->hb.inte_in && ppi->hb.ibf) : (ppi->hb.inte_out && !ppi->hb.obf);
+    }
+}
+
+/* sample the handshake inputs STB and ACK (active-low) */
+static void _i8255_handshake(i8255_t* ppi, uint64_t pins) {
+    const uint8_t pc = I8255_GET_PC(pins);
+    const int ma = _i8255_mode_a(ppi);
+    if (ma) {
+        if ((ma == 2) || _i8255_a_input(ppi)) {
+            const bool stb = 0 != (pc & (1<<4));
+            if (!stb && ppi->ha.stb) {
+                /* STB falling edge: latch port A, input buffer full */
+                ppi->pa.inp = I8255_GET_PA(pins);
+                ppi->ha.ibf = true;
+            }
+            ppi->ha.stb = stb;
+        }
+        if ((ma == 2) || !_i8255_a_input(ppi)) {
+            const bool ack = 0 != (pc & (1<<6));
+            if (!ack && ppi->ha.ack) {
+                /* ACK falling edge: the peripheral took the data */
+                ppi->ha.obf = false;
+            }
+            ppi->ha.ack = ack;
+        }
+    }
+    if (_i8255_mode_b(ppi)) {
+        const bool strobe = 0 != (pc & (1<<2));
+        if (_i8255_b_input(ppi)) {
+            if (!strobe && ppi->hb.stb) {
+                ppi->pb.inp = I8255_GET_PB(pins);
+                ppi->hb.ibf = true;
+            }
+            ppi->hb.stb = strobe;
+        }
+        else {
+            if (!strobe && ppi->hb.ack) {
+                ppi->hb.obf = false;
+            }
+            ppi->hb.ack = strobe;
+        }
+    }
+    _i8255_update_intr(ppi);
 }
 
 /* write a value to the PPI */
@@ -314,35 +475,68 @@ static void _i8255_write(i8255_t* ppi, uint64_t pins) {
     uint8_t data = I8255_GET_DATA(pins);
     switch (pins & (I8255_A0|I8255_A1)) {
         case 0: /* write to port A */
-            if ((ppi->control & I8255_CTRL_A) == I8255_CTRL_A_OUTPUT) {
+            if ((_i8255_mode_a(ppi) == 2) || !_i8255_a_input(ppi)) {
                 ppi->pa.outp = data;
+                if (_i8255_mode_a(ppi)) {
+                    ppi->ha.obf = true;
+                    ppi->ha.intr = false;
+                }
             }
             break;
         case 1: /* write to port B */
-            if ((ppi->control & I8255_CTRL_B) == I8255_CTRL_B_OUTPUT) {
+            if (!_i8255_b_input(ppi)) {
                 ppi->pb.outp = data;
+                if (_i8255_mode_b(ppi)) {
+                    ppi->hb.obf = true;
+                    ppi->hb.intr = false;
+                }
             }
             break;
-        case 2: /* write to port C */
-            ppi->pc.outp = data;
+        case 2: /* write to port C: only the bits of groups in mode 0 */
+            {
+                uint8_t m = 0;
+                if (_i8255_mode_a(ppi) == 0) {
+                    m |= 0xF0;
+                }
+                if (_i8255_mode_b(ppi) == 0) {
+                    m |= 0x0F;
+                }
+                m &= ~_i8255_pc_ctrl_mask(ppi);
+                ppi->pc.outp = (ppi->pc.outp & ~m) | (data & m);
+            }
             break;
         case 3: /* control operation*/
             if ((data & I8255_CTRL_CONTROL) == I8255_CTRL_CONTROL_MODE) {
-                /* set port mode */
+                /* set port mode: clears all output latches and handshake flip-flops */
                 ppi->control = data;
                 ppi->pa.outp = 0;
                 ppi->pb.outp = 0;
                 ppi->pc.outp = 0;
+                ppi->ha = ppi->hb = (i8255_handshake_t){ .stb = true, .ack = true };
             }
             else {
-                /* set/clear single bit in port C */
-                const uint8_t mask = 1<<((data>>1)&7);
-                if ((data & I8255_CTRL_BIT) == I8255_CTRL_BIT_SET) {
+                /* set/clear single bit in port C (in mode 1/2 the STB/ACK
+                   positions set the interrupt enable flip-flops) */
+                const int bit = (data>>1)&7;
+                const uint8_t mask = 1<<bit;
+                const bool set = (data & I8255_CTRL_BIT) == I8255_CTRL_BIT_SET;
+                const int ma = _i8255_mode_a(ppi);
+                if (ma && (bit == 4) && ((ma == 2) || _i8255_a_input(ppi))) {
+                    ppi->ha.inte_in = set;
+                }
+                else if (ma && (bit == 6) && ((ma == 2) || !_i8255_a_input(ppi))) {
+                    ppi->ha.inte_out = set;
+                }
+                else if (_i8255_mode_b(ppi) && (bit == 2)) {
+                    if (_i8255_b_input(ppi)) { ppi->hb.inte_in = set; } else { ppi->hb.inte_out = set; }
+                }
+                else if (set) {
                     ppi->pc.outp |= mask;
                 }
                 else {
                     ppi->pc.outp &= ~mask;
                 }
+                _i8255_update_intr(ppi);
             }
             break;
     }
@@ -353,7 +547,13 @@ static uint64_t _i8255_read(i8255_t* ppi, uint64_t pins) {
     uint8_t data = 0xFF;
     switch (pins & (I8255_A0|I8255_A1)) {
         case 0: /* read from port A */
-            if ((ppi->control & I8255_CTRL_A) == I8255_CTRL_A_OUTPUT) {
+            if (_i8255_mode_a(ppi) && ((_i8255_mode_a(ppi) == 2) || _i8255_a_input(ppi))) {
+                /* strobed input: the input latch, reading clears IBF/INTR */
+                data = ppi->pa.inp;
+                ppi->ha.ibf = false;
+                ppi->ha.intr = false;
+            }
+            else if (!_i8255_a_input(ppi)) {
                 data = ppi->pa.outp;
             }
             else {
@@ -361,7 +561,12 @@ static uint64_t _i8255_read(i8255_t* ppi, uint64_t pins) {
             }
             break;
         case 1: /* read from port B */
-            if ((ppi->control & I8255_CTRL_B) == I8255_CTRL_B_OUTPUT) {
+            if (_i8255_mode_b(ppi) && _i8255_b_input(ppi)) {
+                data = ppi->pb.inp;
+                ppi->hb.ibf = false;
+                ppi->hb.intr = false;
+            }
+            else if (!_i8255_b_input(ppi)) {
                 data = ppi->pb.outp;
             }
             else {
@@ -369,13 +574,7 @@ static uint64_t _i8255_read(i8255_t* ppi, uint64_t pins) {
             }
             break;
         case 2: /* read from port C */
-            data = I8255_GET_PC(pins);
-            if ((ppi->control & I8255_CTRL_CHI) == I8255_CTRL_CHI_OUTPUT) {
-                data = (data & 0x0F) | (ppi->pc.outp & 0xF0);
-            }
-            if ((ppi->control & I8255_CTRL_CLO) == I8255_CTRL_CLO_OUTPUT) {
-                data = (data & 0xF0) | (ppi->pc.outp & 0x0F);
-            }
+            data = _i8255_read_pc(ppi, I8255_GET_PC(pins));
             break;
         case 3: /* read control word */
             data = ppi->control;
@@ -386,23 +585,27 @@ static uint64_t _i8255_read(i8255_t* ppi, uint64_t pins) {
 }
 
 static uint64_t _i8255_write_port_pins(i8255_t* ppi, uint64_t pins) {
-    if ((ppi->control & I8255_CTRL_A) == I8255_CTRL_A_OUTPUT) {
+    const int ma = _i8255_mode_a(ppi);
+    /* port A drives its pins in output mode, and in mode 2 while ACK is active */
+    if (((ma != 2) && !_i8255_a_input(ppi)) || ((ma == 2) && !ppi->ha.ack)) {
         I8255_SET_PA(pins, ppi->pa.outp);
     }
-    if ((ppi->control & I8255_CTRL_B) == I8255_CTRL_B_OUTPUT) {
+    if (!_i8255_b_input(ppi)) {
         I8255_SET_PB(pins, ppi->pb.outp);
     }
-    if ((ppi->control & I8255_CTRL_CHI) == I8255_CTRL_CHI_OUTPUT) {
-        I8255_SET_PCHI(pins, ppi->pc.outp);
-    }
-    if ((ppi->control & I8255_CTRL_CLO) == I8255_CTRL_CLO_OUTPUT) {
-        I8255_SET_PCLO(pins, ppi->pc.outp);
-    }
+    const uint8_t out_mask = _i8255_pc_out_mask(ppi);
+    uint8_t hs_mask;
+    const uint8_t hs = _i8255_pc_hs_out(ppi, &hs_mask);
+    uint8_t pc = I8255_GET_PC(pins);
+    pc = (pc & ~out_mask) | (ppi->pc.outp & out_mask);
+    pc = (pc & ~hs_mask) | hs;
+    I8255_SET_PC(pins, pc);
     return pins;
 }
 
 uint64_t i8255_tick(i8255_t* ppi, uint64_t pins) {
     CHIPS_ASSERT(ppi);
+    _i8255_handshake(ppi, pins);
     if (pins & I8255_CS) {
         if (pins & I8255_RD) {
             pins = _i8255_read(ppi, pins);
