@@ -65,6 +65,8 @@ manifest = {
         "chips/z80.h: NMOS LD A,I / LD A,R P/V=0 when an interrupt is accepted right after (Arnold z80tests/cpu)",
         "chips/mc6845.h: UM6845R status register light pen flag (Arnold crtc/type1ctrl)",
         "systems/cpc.h: PPI port A floats &FF unless the PSG drives it (read mode, chip selected) (Arnold ppi, psg)",
+        "chips/m6526.h: TOD alarm edge-triggered, 50/60 Hz prescaler wraps 6 -> 0 (VICE CIA/tod 1alarm, 4tod, 5tod, hzsync6)",
+        "chips/m6569.h + systems/c64.h: VIC-II phi1 fetch byte (incl. DRAM refresh, $3FFF idle) on CPU reads of open I/O $DE00-$DFFF (VICE VICII/phi1timing)",
     ],
 }
 json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=2)

@@ -249,6 +249,7 @@ typedef struct {
     bool stopped;       // stopped by a write to hours, restarted by a write to 10ths
     bool pin;           // last state of the TOD pin, to detect edges
     uint8_t prescaler;  // counts TOD pin pulses (5 or 6 per 10th of a second)
+    bool alarm_match;   // time == alarm (the alarm interrupt fires when this becomes true)
 } m6526_tod_t;
 
 // serial port state
@@ -589,10 +590,17 @@ static uint64_t _m6526_update_irq(m6526_t* c, uint64_t pins) {
 /* The digits are binary counters with a carry on a direct comparison by
    value, so "invalid" BCD values count up within the bits of a digit.
 */
+/* the alarm comparator is edge-triggered: the interrupt flag is set when
+   time and alarm *become* equal, after a clock step or a register write
+   (VICE testprogs CIA/tod 4tod, 5tod: a clock that is stopped at the alarm
+   time and restarted there gives no second alarm)
+*/
 static void _m6526_tod_check_alarm(m6526_t* c) {
-    if (0 == memcmp(c->tod.time, c->tod.alarm, 4)) {
+    const bool match = 0 == memcmp(c->tod.time, c->tod.alarm, 4);
+    if (match && !c->tod.alarm_match) {
         c->intr.icr |= (1<<2);
     }
+    c->tod.alarm_match = match;
 }
 
 static void _m6526_tod_inc(m6526_tod_t* tod) {
@@ -647,9 +655,15 @@ static void _m6526_tick_tod(m6526_t* c, uint64_t pins) {
     const bool pin = 0 != (pins & M6526_TOD);
     if (pin && !c->tod.pin) {
         // rising edge on the TOD pin: divide by 5 (50 Hz) or 6 (60 Hz)
-        c->tod.prescaler = (c->tod.prescaler + 1) & 7;
-        if (c->tod.prescaler == (M6526_TA_TODIN_50HZ(c->ta.cr) ? 5 : 6)) {
+        // the prescaler is compared with 5 or 6 on each pulse and wraps from 6
+        // to 0, so a compare value lowered below the current count is only met
+        // after the wrap (VICE testprogs CIA/tod/hzsync6)
+        c->tod.prescaler++;
+        const bool tick = c->tod.prescaler == (M6526_TA_TODIN_50HZ(c->ta.cr) ? 5 : 6);
+        if (tick || (c->tod.prescaler >= 6)) {
             c->tod.prescaler = 0;
+        }
+        if (tick) {
             if (!c->tod.stopped) {
                 _m6526_tod_inc(&c->tod);
                 _m6526_tod_check_alarm(c);

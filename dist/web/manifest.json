@@ -6,7 +6,7 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-10T18:55:57+00:00",
+  "build_date": "2026-12-11T06:29:55+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "files": {
     "bw-chips.mjs": {
@@ -14,16 +14,16 @@
       "size": 13121
     },
     "bw-chips.wasm": {
-      "sha256": "cdb4a81d764ff15c45d8f16d5daed2793849192ab225249632a2ec02d16457e9",
-      "size": 175521
+      "sha256": "0c4060364b62842dffd6cbf9c29aebdb10d4c9f8f76c98d805e3d2470e9bda98",
+      "size": 176068
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "d42667bcfe1a77a2c77434590d3424b2e92105f0782d087490bf38d4ea817290",
-      "size": 5651
+      "sha256": "474942d33c34c879bce304175773b140c43ac3854b2c7767723ba2a3ed787047",
+      "size": 5944
     }
   },
   "local_patches": [
@@ -38,6 +38,8 @@
     "chips/m6502.h: ANE magic constant $EF ($EE after a RDY stall), LXA $EE, overridable (VICE testprogs CPU/ane, CPU/lax); SHA/SHX/SHY/TAS drop the '& (H+1)' when RDY halted the CPU before the second-last cycle (CPU/sha, shs, shxy)",
     "chips/z80.h: NMOS LD A,I / LD A,R P/V=0 when an interrupt is accepted right after (Arnold z80tests/cpu)",
     "chips/mc6845.h: UM6845R status register light pen flag (Arnold crtc/type1ctrl)",
-    "systems/cpc.h: PPI port A floats &FF unless the PSG drives it (read mode, chip selected) (Arnold ppi, psg)"
+    "systems/cpc.h: PPI port A floats &FF unless the PSG drives it (read mode, chip selected) (Arnold ppi, psg)",
+    "chips/m6526.h: TOD alarm edge-triggered, 50/60 Hz prescaler wraps 6 -> 0 (VICE CIA/tod 1alarm, 4tod, 5tod, hzsync6)",
+    "chips/m6569.h + systems/c64.h: VIC-II phi1 fetch byte (incl. DRAM refresh, $3FFF idle) on CPU reads of open I/O $DE00-$DFFF (VICE VICII/phi1timing)"
   ]
 }
