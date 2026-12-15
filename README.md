@@ -70,6 +70,8 @@ generated, the fix is in the generator under `codegen/`, not only in the header.
 | `systems/c64.h` | 50 Hz TOD input; light pen wired from CIA-1 port B bit 4 | VICE testprogs |
 | `chips/m6569.h` | VIC-II light pen, and sprite collision registers latched one cycle later | VICE `VICII/lp-*`, `spritecollisions` |
 | `chips/mc6845.h` | UM6845R (CRTC type 1) light pen status flag | Arnold `crtc/type1ctrl` |
+| `chips/m6526.h` | TOD alarm fires when time and alarm *become* equal; 50/60 Hz prescaler wraps from 6 to 0 | VICE `CIA/tod` (`1alarm`, `4tod`, `4todcia1`, `5tod`, `hzsync6`) |
+| `chips/m6569.h`, `systems/c64.h` | Open I/O ($DE00–$DFFF) reads return the VIC-II's phi1 fetch byte, including DRAM refresh and $3FFF idle fetches | VICE `VICII/phi1timing` |
 
 The SID model follows published measurements of real 6581 chips; no code was taken from
 GPL-licensed emulators.

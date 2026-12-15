@@ -97,3 +97,7 @@ chips/mc6845.h: UM6845R status register bit 6 (light pen flag). Same zlib
 licence.
 systems/cpc.h: PPI port A input floats to &FF unless the PSG drives the bus
 (read mode, chip selected). Same zlib licence.
+chips/m6526.h: the TOD alarm comparator is edge-triggered and the 50/60 Hz
+prescaler wraps from 6 to 0. chips/m6569.h keeps the byte fetched in the
+first clock phase (including DRAM refresh accesses); systems/c64.h returns
+it for CPU reads of the open I/O area $DE00-$DFFF. Same zlib licence.

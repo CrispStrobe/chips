@@ -310,6 +310,8 @@ typedef struct {
     m6569_graphics_unit_t gunit;
     m6569_sprite_unit_t sunit;
     m6569_video_matrix_t vm;
+    uint8_t phi1_data;          // byte fetched by the VIC-II in the first clock phase of this tick
+    uint8_t refresh;            // DRAM refresh counter (5 refresh accesses per line at $3Fxx)
     bool lp_active;             // light pen line state in the previous tick
     bool lp_triggered;          // light pen already latched in this frame
     uint64_t pins;
@@ -1400,7 +1402,22 @@ static inline void _m6569_c_access(m6569_t* vic) {
 }
 
 static inline uint8_t _m6569_i_access(m6569_t* vic) {
-    return (uint8_t) vic->mem.fetch_cb(vic->mem.i_addr, vic->mem.user_data);
+    vic->phi1_data = (uint8_t) vic->mem.fetch_cb(vic->mem.i_addr, vic->mem.user_data);
+    return vic->phi1_data;
+}
+
+// idle access outside the graphics cycles (sprite slots without DMA,
+// cycles 56 and 57): always $3FFF, the ECM address masking only applies to
+// g-accesses (VICE testprogs VICII/phi1timing)
+static inline uint8_t _m6569_idle_access(m6569_t* vic) {
+    vic->phi1_data = (uint8_t) vic->mem.fetch_cb(0x3FFF, vic->mem.user_data);
+    return vic->phi1_data;
+}
+
+// DRAM refresh access in cycles 11..15 (address $3F00 | refresh counter)
+static inline void _m6569_r_access(m6569_t* vic) {
+    vic->phi1_data = (uint8_t) vic->mem.fetch_cb(0x3F00 | vic->refresh, vic->mem.user_data);
+    vic->refresh--;
 }
 
 static inline uint8_t _m6569_g_i_access(m6569_t* vic) {
@@ -1418,7 +1435,8 @@ static inline uint8_t _m6569_g_i_access(m6569_t* vic) {
         }
         vic->rs.next_vc = (vic->rs.vc + 1) & 0x3FF;          // VC is a 10-bit counter
         vic->vm.next_vmli = (vic->vm.vmli + 1) & 0x3F;  // VMLI is a 6-bit counter
-        return (uint8_t) vic->mem.fetch_cb(addr, vic->mem.user_data);
+        vic->phi1_data = (uint8_t) vic->mem.fetch_cb(addr, vic->mem.user_data);
+        return vic->phi1_data;
     } else {
         return _m6569_i_access(vic);
     }
@@ -1427,6 +1445,7 @@ static inline uint8_t _m6569_g_i_access(m6569_t* vic) {
 static inline void _m6569_p_access(m6569_t* vic, uint32_t p_index) {
     uint16_t addr = vic->mem.p_addr_or + p_index;
     vic->sunit.p_data[p_index] = (uint8_t) vic->mem.fetch_cb(addr, vic->mem.user_data);
+    vic->phi1_data = vic->sunit.p_data[p_index];
 }
 
 static inline void _m6569_s_access(m6569_t* vic, uint32_t s_index) {
@@ -1448,9 +1467,10 @@ static inline uint8_t _m6569_s_i_access(m6569_t* vic, uint32_t s_index) {
         uint8_t s_data = (uint8_t) vic->mem.fetch_cb(addr, vic->mem.user_data);
         su->shift[s_index] = (su->shift[s_index]<<8) | (s_data<<8);
         su->mc[s_index] = (su->mc[s_index] + 1) & 0x3F;
+        vic->phi1_data = s_data;
         return 0;
     } else {
-        return _m6569_i_access(vic);
+        return _m6569_idle_access(vic);
     }
 }
 
@@ -1548,18 +1568,26 @@ static uint64_t _m6569_tick(m6569_t* vic, uint64_t pins) {
             pins = _m6569_sunit_dma_ba(vic, (1<<7), pins);
             break;
         case 11:
+            if (vic->rs.v_count == 0) {
+                vic->refresh = 0xFF;
+            }
+            _m6569_r_access(vic);
             break;
         case 12:
+            _m6569_r_access(vic);
             pins = _m6569_ba(vic, pins);
             break;
         case 13:
+            _m6569_r_access(vic);
             pins = _m6569_ba(vic, pins);
             break;
         case 14:
+            _m6569_r_access(vic);
             pins = _m6569_ba(vic, pins);
             _m6569_rs_rewind_vc_vmli_rc(vic);
             break;
         case 15:
+            _m6569_r_access(vic);
             pins = _m6569_ba(vic, pins);
             pins = _m6569_aec(pins);
             break;
@@ -1605,12 +1633,12 @@ static uint64_t _m6569_tick(m6569_t* vic, uint64_t pins) {
             vic->gunit.enabled = false;
             _m6569_sunit_check_dma(vic);
             _m6569_sunit_check_exp(vic);
-            g_data = _m6569_i_access(vic);
+            g_data = _m6569_idle_access(vic);
             pins = _m6569_sunit_dma_ba(vic, (1<<0), pins);
             _m6569_bunit_right(vic, 56);
             break;
         case 57:
-            g_data = _m6569_i_access(vic);
+            g_data = _m6569_idle_access(vic);
             pins = _m6569_sunit_dma_ba(vic, (1<<0)|(1<<1), pins);
             break;
         case 58:
