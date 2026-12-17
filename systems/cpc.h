@@ -395,6 +395,10 @@ static uint64_t _cpc_tick(cpc_t* sys, uint64_t cpu_pins) {
             uint64_t ppi_pins = (cpu_pins & Z80_PIN_MASK & ~(I8255_PC_PINS|I8255_A1|I8255_A0)) | I8255_CS;
             if (cpu_pins & Z80_A9) { ppi_pins |= I8255_A1; }
             if (cpu_pins & Z80_A8) { ppi_pins |= I8255_A0; }
+            // port C lines as inputs (only seen in mode 1/2 or with port C
+            // set to input): PC0..PC3 and PC5 float high, PC4 (tape motor)
+            // and PC6/PC7 (PSG BC1/BDIR) read low (Arnold acid test ppi.bin)
+            I8255_SET_PC(ppi_pins, 0x2F);
             // PPI port A input: the lines float high unless the PSG drives
             // them (PSG read: BC1 active, BDIR inactive, and the PSG is
             // selected: the upper 4 bits of the latched address are 0)

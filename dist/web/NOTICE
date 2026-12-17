@@ -97,3 +97,8 @@ chips/mc6845.h: UM6845R status register bit 6 (light pen flag). Same zlib
 licence.
 systems/cpc.h: PPI port A input floats to &FF unless the PSG drives the bus
 (read mode, chip selected). Same zlib licence.
+chips/i8255.h: modes 1 and 2 (strobed input/output, bidirectional port A)
+with the port C handshake/status bits (STB, IBF, ACK, OBF, INTR, INTE) were
+added; systems/cpc.h feeds the CPC's port C input levels. chips/mc6845.h:
+on the UM6845R the VSYNC width counter is clocked by HSYNC. Same zlib
+licence.
