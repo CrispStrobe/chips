@@ -36,7 +36,7 @@ nice -n 19 "$EMCC" "$ROOT/web/bw-chips.c" -I"$ROOT" \
 cp "$ROOT/LICENSE" "$OUT/LICENSE"
 cp "$ROOT/web/NOTICE" "$OUT/NOTICE"
 
-CHIPS_SHA="$(git -C "$ROOT" rev-parse "$(cat "$ROOT/web/UPSTREAM_COMMIT")^{commit}" 2>/dev/null || cat "$ROOT/web/UPSTREAM_COMMIT")"
+CHIPS_SHA="$(git -C "$ROOT" rev-parse --verify "$(cat "$ROOT/web/UPSTREAM_COMMIT")^{commit}" 2>/dev/null || cat "$ROOT/web/UPSTREAM_COMMIT")"
 EMCC_VER="$("$EMCC" --version | head -1)"
 SOURCE_REV="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
 "${PYTHON:-$(command -v python || command -v python3)}" - "$OUT" "$CHIPS_SHA" "$EMCC_VER" "$SOURCE_REV" <<'EOF'

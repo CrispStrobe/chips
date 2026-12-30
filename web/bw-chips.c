@@ -235,7 +235,7 @@ static void bw_debug_cb(void* user_data, uint64_t pins) {
     // fetch pending for several ticks through RDY.
     if (boundary && h->drive8_load && pc == 0xFFD5 && !(pins & M6502_RDY)) {
         c64_t* s = &h->sys.c64;
-        if ((s->cpu_port & C64_CPUPORT_HIRAM) && s->cpu.A == 0 &&
+        if ((s->cpu_port & C64_CPUPORT_HIRAM) && s->cpu.A <= 1 &&
             s->ram[0xBA] == 8 && s->ram[0x330] == 0xA5 && s->ram[0x331] == 0xF4) {
             h->load_pending = true;
             h->stopped = true;
@@ -477,7 +477,7 @@ API int bw_quickload(bw_t* h, const uint8_t* data, int size, int start) {
     if (start) c64_basic_run(&h->sys.c64);
     return 1;
 }
-/* Read-only host service at the C64 KERNAL LOAD boundary. The guest still
+/* Read-only host service for C64 KERNAL LOAD and VERIFY. The guest still
    executes its own JSR and pulls its own return address with the RTS below. */
 API void bw_c64_drive8_load(bw_t* h, int enable) {
     if (h->is_cpc || h->load_pending) return;
@@ -491,21 +491,28 @@ API int bw_c64_load_result(bw_t* h, const uint8_t* data, int length, int address
         return 0;
     c64_t* s = &h->sys.c64;
     const uint8_t flags = s->cpu.P & ~M6502_CF;
+    bool mismatch = false;
     if (error) {
         m6502_set_a(&s->cpu, (uint8_t)error);
         m6502_set_p(&s->cpu, flags | M6502_CF);
     } else {
-        memcpy(s->ram + address, data, (size_t)length);
+        if (s->cpu.A == 1) {
+            mismatch = memcmp(s->ram + address, data, (size_t)length) != 0;
+            // READST reports serial end of information and a compare error.
+            s->ram[0x90] = mismatch ? 0x50 : 0x40;
+        } else {
+            memcpy(s->ram + address, data, (size_t)length);
+            s->ram[0x90] = 0;
+        }
         const int end = address + length;
         m6502_set_x(&s->cpu, (uint8_t)end);
         m6502_set_y(&s->cpu, (uint8_t)(end >> 8));
         m6502_set_a(&s->cpu, 0);
         m6502_set_p(&s->cpu, flags);
-        s->ram[0x90] = 0;
     }
     M6502_SET_DATA(s->pins, 0x60);   // RTS in the fetched instruction slot
     h->load_pending = false;
-    return 1;
+    return mismatch ? 2 : 1;
 }
 
 API void bw_c64_basic_run(bw_t* h) { if (!h->is_cpc) c64_basic_run(&h->sys.c64); }
