@@ -6,30 +6,30 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-30T19:14:28+00:00",
+  "build_date": "2026-12-30T22:28:24+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "source": {
     "repo": "https://github.com/CrispStrobe/chips",
     "branch": "bw-web",
-    "commit": "d5113df274ffe8168a9b184949fdc6335fb089ac",
+    "commit": "9cf31f578e63c5fb0afb6ff028448e36e42ae72a",
     "build": "web/build.sh"
   },
   "files": {
     "bw-chips.mjs": {
-      "sha256": "0ab4c56953d0053813fc67c8406e1788af095d2dadb21e0984904f3cb9d36fe1",
-      "size": 13745
+      "sha256": "595999f6e36397a559ffe975d6fac7a4333103e42365015524c88b30f8e6183a",
+      "size": 13957
     },
     "bw-chips.wasm": {
-      "sha256": "e46744c99cfbcbb3a9e3b33b4956be7d0de4f8746eaa4eda24ecabc517d523e0",
-      "size": 178838
+      "sha256": "1f8a7bc04ea72c037fe6d479dbfbe17f01026054be746079f5c40caffa2a2e7e",
+      "size": 181274
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "839f3e2b0bb2ce3bdb34dff73c327b308332049e38dda642c0eff77292d97da5",
-      "size": 6540
+      "sha256": "67920243ac383bab305694cc19eb9c243b52ca2b145ebac397b9f3ac8d0f6bcb",
+      "size": 6624
     }
   },
   "local_patches": [
