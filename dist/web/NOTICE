@@ -107,3 +107,9 @@ CPC disk wrapper changes
 ------------------------
 web/bw-chips.c validates DSK track and sector bounds before mounting and
 exposes the mounted disk bytes after pending controller transfers complete.
+
+C64 LOAD wrapper
+---------------
+web/bw-chips.c adds an opt-in host file service for device 8 at the documented
+KERNAL LOAD entry. It preserves the machine stack and uses an RTS opcode
+for the return. The wrapper does not implement the IEC serial bus.

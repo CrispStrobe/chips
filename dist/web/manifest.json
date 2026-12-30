@@ -3,36 +3,37 @@
   "description": "Amstrad CPC 6128/464 + Commodore 64 emulator core (floooh/chips) for Brickwright; no ROMs included",
   "upstream": {
     "repo": "https://github.com/floooh/chips",
-    "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
+    "commit": "7ef8776f637a6424ac615da64de6b968b06de791^{commit}\n7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-30T18:12:30+00:00",
+  "build_date": "2026-12-30T18:38:46+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "source": {
     "repo": "https://github.com/CrispStrobe/chips",
     "branch": "bw-web",
-    "commit": "b7de7dd1def654700231b9df0c309ab9350b8613",
+    "commit": "a6b8eda58986f1e54278c040781b62e1567089e3",
     "build": "web/build.sh"
   },
   "files": {
     "bw-chips.mjs": {
-      "sha256": "1f74d12c905eae44ff813aa5b475c6a79bcdc68344a56fa6d34e219c968d4795",
-      "size": 13217
+      "sha256": "c1af59ca7440032d5a21c2a7d8b3ffeafcc5fc9f89d62a91a6b35ccfdf7685d8",
+      "size": 13533
     },
     "bw-chips.wasm": {
-      "sha256": "5a88ff9eef20f1603a211137cf1d82882c0e7616a5732dcf2af320410f8e4d7c",
-      "size": 177817
+      "sha256": "32e957d6dc93be138b581b805a8c1161de71c083ca77941b504082f4077e245a",
+      "size": 178367
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "3a4828c8506b8555b3f13d0c90dd8f245536d2e8a2c4b4fbd21f21d7fced3dd3",
-      "size": 6154
+      "sha256": "5bad0d3903c1293dc7e60a9e5dad05b35e6e327902b734b144bd26915f0bde1e",
+      "size": 6407
     }
   },
   "local_patches": [
+    "web/bw-chips.c: optional host service for device 8 at C64 KERNAL LOAD",
     "web/bw-chips.c: validate CPC DSK layout before insertion and export mounted sector data",
     "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
     "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",
