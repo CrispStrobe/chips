@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MPL-2.0
+import {copyD64, createD64, openD64, sequentialOutputRequest} from './d64.mjs'
+export {D64_LIMIT} from './d64.mjs'
+
+// A C64 session owns this service for as long as it owns the WASM handle.
+// The host calls servicePending() after executing a slice.
+export function createC64Drive8(core, handle) {
+  let c64Disk, writable, readOnlyImage, lastLoad, lastSave, lastOpen
+  const outputModes = new Map()
+  function withMedia(parts, apply) {
+    const bytes = parts[0]
+    if (!bytes?.length) return apply(0, 0)
+    const pointer = core._malloc(bytes.length)
+    if (!pointer) throw Error('Emulator allocation failed')
+    try {
+      core.HEAPU8.set(bytes, pointer)
+      return apply(pointer, bytes.length)
+    } finally { core._free(pointer) }
+  }
+  const peek = addr => core._bw_mem_read(handle, addr)
+  function driveFilename() {
+    // SETNAM's documented C64 KERNAL workspace.
+    const length = peek(0xb7)
+    const nameAddress = peek(0xbb) | (peek(0xbc) << 8)
+    return Uint8Array.from({length}, (_, i) => peek((nameAddress + i) & 65535))
+  }
+  function finishDriveLoad() {
+    const verify = core._bw_cpu_reg(handle, 3) === 1
+    const name = driveFilename()
+    const filename = String.fromCharCode(...name)
+    const requestedAddress = core._bw_cpu_reg(handle, 4) | core._bw_cpu_reg(handle, 5) << 8
+    try {
+      if (!name.length) {
+        core._bw_c64_load_result(handle, 0, 0, 0, 8)
+        lastLoad = {filename, error: 'Missing filename'}
+        return
+      }
+      const directory = filename.startsWith('$')
+      const entry = directory ? undefined : c64Disk.findPrg(name)
+      if (!directory && entry === undefined) throw Error('File not found')
+      const relocated = peek(0xb9) === 0
+      const program = directory
+        ? c64Disk.directoryPrg(relocated ? requestedAddress : 0x0801, filename)
+        : c64Disk.readPrg(entry)
+      const address = relocated ? requestedAddress : program[0] | program[1] << 8
+      const payload = program.subarray(2)
+      const result = withMedia([payload], (ptr, size) => core._bw_c64_load_result(handle, ptr, size, address, 0))
+      if (!result)
+        throw Error('Program exceeds C64 memory')
+      lastLoad = {filename, address, bytes: payload.length, ...(verify ? {verified: result === 1} : {})}
+    } catch (error) {
+      core._bw_c64_load_result(handle, 0, 0, 0, 4)
+      lastLoad = {filename, error: error.message}
+    }
+  }
+
+  function finishDriveSave() {
+    const name = driveFilename()
+    const filename = String.fromCharCode(...name)
+    const sequence = (lastSave?.sequence ?? 0) + 1
+    let errorCode = 5
+    try {
+      if (!name.length) {
+        errorCode = 8
+        throw Error('Missing filename')
+      }
+      if (!writable) throw Error('Mounted image is read-only')
+      const ramStart = core._bw_ram_ptr(handle)
+      const zp = core._bw_cpu_reg(handle, 3)
+      const start = peek(zp) | peek((zp + 1) & 255) << 8
+      const end = core._bw_cpu_reg(handle, 4) | core._bw_cpu_reg(handle, 5) << 8
+      if (end <= start) throw Error('SAVE needs a nonempty memory range')
+      if (c64Disk.hasFile(name)) {
+        errorCode = 2
+        throw Error('File already exists')
+      }
+      const program = new Uint8Array(end - start + 2)
+      program.set([start & 255, start >> 8])
+      program.set(core.HEAPU8.subarray(ramStart + start, ramStart + end), 2)
+      writable.savePrg(name, program)
+      c64Disk = openD64(writable.snapshot())
+      lastSave = {filename, sequence, address: start, bytes: end - start}
+      core._bw_c64_save_result(handle, 0)
+    } catch (error) {
+      lastSave = {filename, sequence, error: error.message}
+      core._bw_c64_save_result(handle, errorCode)
+    }
+  }
+
+  function finishDriveOpen() {
+    const filename = String.fromCharCode(...driveFilename())
+    const secondary = peek(0xb9)
+    let bytes, output, error = 0, detail
+    if (secondary === 1 || secondary >= 15) {
+      error = 7
+      detail = 'Use a sequential data channel on drive 8'
+    } else {
+      try {
+        output = sequentialOutputRequest(filename)
+        if (output && !writable) {
+          error = 7
+          detail = 'Mounted image is read-only'
+        } else if (output) {
+          if (output.mode === 'create') {
+            if (c64Disk.hasFile(output.name)) {
+              error = 2
+              detail = 'File already exists'
+            }
+          } else c64Disk.readSequentialForUpdate(output.name)
+        } else {
+          bytes = c64Disk.readSequential(filename)
+          if (!bytes) {
+            error = 4
+            detail = 'Sequential file not found'
+          }
+        }
+      } catch (cause) {
+        error = 4
+        detail = cause.message
+      }
+    }
+    let result
+    try {
+      if (output && !error) {
+        result = withMedia([output.name], (ptr, size) => core._bw_c64_open_writer(handle, ptr, size))
+      } else {
+        result = withMedia([bytes?.length ? bytes : undefined],
+          (ptr, size) => core._bw_c64_open_result(handle, ptr, size, error))
+      }
+    } catch (cause) {
+      error = 5
+      detail = cause.message
+      result = core._bw_c64_open_result(handle, 0, 0, error)
+    }
+    const logicalFile = peek(0xb8)
+    if (!result) {
+      if (output) {
+        outputModes.set(logicalFile, output.mode)
+        lastOpen = {filename, logicalFile, mode: output.mode === 'create' ? 'write' : output.mode}
+      } else lastOpen = {filename, logicalFile, bytes: bytes.length}
+      return
+    }
+    const reasons = {1: 'Too many open files', 2: 'File or channel already open', 6: 'Invalid logical file'}
+    lastOpen = {filename, logicalFile, error: result === error ? detail : reasons[result] ?? 'Could not open file'}
+  }
+
+  function finishDriveClose() {
+    const logicalFile = core._bw_c64_close_pending(handle)
+    const mode = outputModes.get(logicalFile)
+    outputModes.delete(logicalFile)
+    const nameAddress = core._bw_c64_close_name(handle) >>> 0
+    const paddedName = core.HEAPU8.subarray(nameAddress, nameAddress + 17)
+    const name = paddedName.subarray(0, paddedName.indexOf(0))
+    const filename = String.fromCharCode(...name)
+    const sequence = (lastSave?.sequence ?? 0) + 1
+    try {
+      const length = core._bw_c64_close_size(handle)
+      if (length < 0) throw Error('Sequential file exceeded the output buffer')
+      const dataAddress = core._bw_c64_close_data(handle) >>> 0
+      writable.saveSequential(name, core.HEAPU8.subarray(dataAddress, dataAddress + length), mode)
+      c64Disk = openD64(writable.snapshot())
+      lastSave = {filename, sequence, bytes: length, type: 'SEQ'}
+      core._bw_c64_close_result(handle, 0)
+    } catch (error) {
+      lastSave = {filename, sequence, error: error.message, type: 'SEQ'}
+      core._bw_c64_close_result(handle, 5)
+    }
+  }
+  function setDrive8(catalog, writer, input) {
+    c64Disk = catalog
+    writable = writer
+    readOnlyImage = input?.slice()
+    lastLoad = lastSave = lastOpen = undefined
+    outputModes.clear()
+    core._bw_c64_drive8_load(handle, c64Disk ? 1 : 0)
+  }
+  return {
+    mountDrive8(bytes, {writable: writeCopy = false} = {}) {
+      if (writeCopy) {
+        const writer = copyD64(bytes)
+        setDrive8(openD64(writer.snapshot()), writer)
+      } else {
+        setDrive8(bytes === undefined ? undefined : openD64(bytes), undefined, bytes)
+      }
+    },
+    newDrive8(title) {
+      const writer = createD64(title)
+      setDrive8(openD64(writer.snapshot()), writer)
+    },
+    exportDrive8() {
+      if (!writable) throw Error('Mount a writable drive 8 disk first')
+      return writable.snapshot()
+    },
+    servicePending() {
+      if (!c64Disk) return
+      if (core._bw_c64_load_pending(handle)) { finishDriveLoad(); return 'load' }
+      if (core._bw_c64_save_pending(handle)) { finishDriveSave(); return 'save' }
+      if (core._bw_c64_open_pending(handle)) { finishDriveOpen(); return 'open' }
+      if (core._bw_c64_close_pending(handle)) { finishDriveClose(); return 'save' }
+    },
+    snapshot() {
+      if (!c64Disk) return undefined
+      return {bytes: writable ? writable.snapshot() : readOnlyImage.slice(), writable: Boolean(writable)}
+    },
+    state() {
+      return {
+        ...(lastLoad ? {drive8: {...lastLoad}} : {}),
+        ...(lastSave ? {drive8Save: {...lastSave}} : {}),
+        ...(lastOpen ? {drive8Open: {...lastOpen}} : {})
+      }
+    },
+    catalog() {
+      return c64Disk && {title: c64Disk.title, fileCount: c64Disk.fileCount,
+        entries: c64Disk.entries.map(entry => ({...entry})), writable: Boolean(writable)}
+    },
+    readPrg(number) {
+      if (!c64Disk) throw Error('Mount a drive 8 disk first')
+      return c64Disk.readPrg(number)
+    }
+  }
+}
