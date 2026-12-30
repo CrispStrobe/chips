@@ -113,3 +113,5 @@ C64 LOAD wrapper
 web/bw-chips.c adds an opt-in host file service for device 8 at the documented
 KERNAL LOAD entry. It preserves the machine stack and uses an RTS opcode
 for the return. The wrapper does not implement the IEC serial bus.
+
+C64 drive 8 also supports KERNAL VERIFY against guest RAM.

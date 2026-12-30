@@ -3,15 +3,15 @@
   "description": "Amstrad CPC 6128/464 + Commodore 64 emulator core (floooh/chips) for Brickwright; no ROMs included",
   "upstream": {
     "repo": "https://github.com/floooh/chips",
-    "commit": "7ef8776f637a6424ac615da64de6b968b06de791^{commit}\n7ef8776f637a6424ac615da64de6b968b06de791",
+    "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-30T18:38:46+00:00",
+  "build_date": "2026-12-30T18:48:08+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "source": {
     "repo": "https://github.com/CrispStrobe/chips",
     "branch": "bw-web",
-    "commit": "a6b8eda58986f1e54278c040781b62e1567089e3",
+    "commit": "ec0e807833f9e8ce853f36babe4ac2c80e1f7ba3",
     "build": "web/build.sh"
   },
   "files": {
@@ -20,16 +20,16 @@
       "size": 13533
     },
     "bw-chips.wasm": {
-      "sha256": "32e957d6dc93be138b581b805a8c1161de71c083ca77941b504082f4077e245a",
-      "size": 178367
+      "sha256": "0304f0cbd1b0a1daebe0a0a87bb74cd194c3c4738c1171af016ea44bebcbec5d",
+      "size": 178554
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "5bad0d3903c1293dc7e60a9e5dad05b35e6e327902b734b144bd26915f0bde1e",
-      "size": 6407
+      "sha256": "9211306c7d1147c09150c7aff34b5d39c62dbd531d68591845323fbac56d7904",
+      "size": 6467
     }
   },
   "local_patches": [
