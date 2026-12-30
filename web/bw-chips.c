@@ -190,6 +190,7 @@ typedef struct {
     bool in_op_boundary;
     bool drive8_load;
     bool load_pending;
+    bool save_pending;
     // audio ring (linear, drained by JS)
     int audio_count;
     float audio[BW_AUDIO_BUF];
@@ -233,12 +234,14 @@ static void bw_debug_cb(void* user_data, uint64_t pins) {
     const int pc = (int)(pins & 0xFFFF);
     // Wait until the CPU can consume the opcode. The VIC can hold a
     // fetch pending for several ticks through RDY.
-    if (boundary && h->drive8_load && pc == 0xFFD5 && !(pins & M6502_RDY)) {
+    if (boundary && h->drive8_load && (pc == 0xFFD5 || pc == 0xFFD8) && !(pins & M6502_RDY)) {
         c64_t* s = &h->sys.c64;
-        if ((s->cpu_port & C64_CPUPORT_HIRAM) && s->cpu.A <= 1 &&
-            s->ram[0xBA] == 8 && s->ram[0x330] == 0xA5 && s->ram[0x331] == 0xF4) {
-            h->load_pending = true;
-            h->stopped = true;
+        if ((s->cpu_port & C64_CPUPORT_HIRAM) && s->ram[0xBA] == 8) {
+            h->load_pending = pc == 0xFFD5 && s->cpu.A <= 1 &&
+                s->ram[0x330] == 0xA5 && s->ram[0x331] == 0xF4;
+            h->save_pending = pc == 0xFFD8 &&
+                s->ram[0x332] == 0xED && s->ram[0x333] == 0xF5;
+            if (h->load_pending || h->save_pending) h->stopped = true;
         }
     }
     // only react on the rising edge (Z80 wait states can stretch M1)
@@ -354,7 +357,7 @@ API void bw_destroy(bw_t* h) {
 }
 
 API void bw_reset(bw_t* h) {
-    h->load_pending = false;
+    h->load_pending = h->save_pending = false;
     h->in_op_boundary = false;
     if (h->is_cpc) cpc_reset(&h->sys.cpc); else c64_reset(&h->sys.c64);
 }
@@ -362,7 +365,7 @@ API void bw_reset(bw_t* h) {
 API int bw_machine(bw_t* h) { return h->machine; }
 
 API uint32_t bw_exec(bw_t* h, uint32_t micro_seconds) {
-    if (h->load_pending) return 0;
+    if (h->load_pending || h->save_pending) return 0;
     h->stopped = false;
     const uint32_t ticks = h->is_cpc ? cpc_exec(&h->sys.cpc, micro_seconds) : c64_exec(&h->sys.c64, micro_seconds);
     const chips_debug_t* dbg = h->is_cpc ? &h->sys.cpc.debug : &h->sys.c64.debug;
@@ -477,10 +480,10 @@ API int bw_quickload(bw_t* h, const uint8_t* data, int size, int start) {
     if (start) c64_basic_run(&h->sys.c64);
     return 1;
 }
-/* Read-only host service for C64 KERNAL LOAD and VERIFY. The guest still
+/* Host service for C64 KERNAL LOAD, VERIFY and SAVE. The guest still
    executes its own JSR and pulls its own return address with the RTS below. */
 API void bw_c64_drive8_load(bw_t* h, int enable) {
-    if (h->is_cpc || h->load_pending) return;
+    if (h->is_cpc || h->load_pending || h->save_pending) return;
     h->drive8_load = enable != 0;
     bw_update_debug_hook(h);
 }
@@ -513,6 +516,18 @@ API int bw_c64_load_result(bw_t* h, const uint8_t* data, int length, int address
     M6502_SET_DATA(s->pins, 0x60);   // RTS in the fetched instruction slot
     h->load_pending = false;
     return mismatch ? 2 : 1;
+}
+
+API int bw_c64_save_pending(bw_t* h) { return h->save_pending ? 1 : 0; }
+API void bw_c64_save_result(bw_t* h, int error) {
+    if (!h->save_pending || h->is_cpc) return;
+    c64_t* s = &h->sys.c64;
+    const uint8_t flags = s->cpu.P & ~M6502_CF;
+    m6502_set_a(&s->cpu, (uint8_t)error);
+    m6502_set_p(&s->cpu, error ? flags | M6502_CF : flags);
+    s->ram[0x90] = error ? 1 : 0;
+    M6502_SET_DATA(s->pins, 0x60);
+    h->save_pending = false;
 }
 
 API void bw_c64_basic_run(bw_t* h) { if (!h->is_cpc) c64_basic_run(&h->sys.c64); }
