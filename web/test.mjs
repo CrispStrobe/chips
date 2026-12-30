@@ -319,5 +319,36 @@ function cpcOs() {
   M._bw_destroy(h);
 }
 
+test('CPC DSK copy preserves the mounted image on a rejected replacement', () => {
+  const rom = new Uint8Array(16384);
+  const h = create(CPC6128, [rom, rom, null]);
+  const image = new Uint8Array(1024);
+  const text = new TextEncoder();
+  image.set(text.encode('EXTENDED CPC DSK File\r\nDisk-Info\r\n'));
+  image.set([1, 1, 0, 0, 3], 0x30);
+  image.set(text.encode('Track-Info\r\n'), 256);
+  image.set([2, 1, 0x4e, 0xe5], 0x114);
+  image.set([0, 0, 0xc1, 2, 0, 0, 0, 2], 0x118);
+  image.fill(42, 512);
+  const inPtr = toHeap(image);
+  const outPtr = M._malloc(image.length);
+  try {
+    assert.equal(M._bw_cpc_insert_disc(h, inPtr, image.length), 1);
+    assert.equal(M._bw_cpc_copy_disc(h, 0, 0), image.length);
+    assert.equal(M._bw_cpc_insert_disc(h, inPtr, 512), 0);
+    M.HEAPU8.fill(0, outPtr, outPtr + image.length);
+    assert.equal(M._bw_cpc_copy_disc(h, outPtr, 1), image.length);
+    assert.equal(M.HEAPU8[outPtr], 0);
+    assert.equal(M._bw_cpc_copy_disc(h, outPtr, image.length), image.length);
+    assert.deepEqual(M.HEAPU8.slice(outPtr, outPtr + image.length), image);
+    M._bw_cpc_remove_disc(h);
+    assert.equal(M._bw_cpc_copy_disc(h, 0, 0), 0);
+  } finally {
+    M._free(inPtr);
+    M._free(outPtr);
+    M._bw_destroy(h);
+  }
+});
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
