@@ -176,6 +176,12 @@ enum { BW_MACHINE_CPC6128 = 1, BW_MACHINE_C64 = 2, BW_MACHINE_CPC464 = 3 };
 #define BW_AUDIO_BUF (8192)
 
 typedef struct {
+    uint8_t* data;
+    int length, position;
+    uint8_t logical, secondary;
+} bw_c64_stream_t;
+
+typedef struct {
     int machine;
     bool is_cpc;
     union {
@@ -191,6 +197,9 @@ typedef struct {
     bool drive8_load;
     bool load_pending;
     bool save_pending;
+    bool open_pending;
+    uint8_t input_file;
+    bw_c64_stream_t streams[10];
     // audio ring (linear, drained by JS)
     int audio_count;
     float audio[BW_AUDIO_BUF];
@@ -223,6 +232,101 @@ static void bw_audio_cb(const float* samples, int num_samples, void* user_data) 
     h->audio_count += num_samples;
 }
 
+// C64 KERNAL file workspace. Keep its tables in sync so native channels
+// and KERNAL routines can still inspect the logical files.
+enum {
+    BW_C64_STATUS = 0x90, BW_C64_FILE_COUNT = 0x98, BW_C64_INPUT = 0x99,
+    BW_C64_LOGICAL = 0x259, BW_C64_DEVICE = 0x263, BW_C64_SECONDARY = 0x26D
+};
+static int bw_c64_file_index(const uint8_t* ram, int logical) {
+    for (int i = 0; i < ram[BW_C64_FILE_COUNT] && i < 10; i++) {
+        if (ram[BW_C64_LOGICAL + i] == logical) return i;
+    }
+    return -1;
+}
+static bw_c64_stream_t* bw_c64_stream(bw_t* h, int logical) {
+    for (int i = 0; i < 10; i++) {
+        if (h->streams[i].data && h->streams[i].logical == logical) return &h->streams[i];
+    }
+    return NULL;
+}
+static void bw_c64_remove_stream(bw_t* h, bw_c64_stream_t* stream) {
+    uint8_t* ram = h->sys.c64.ram;
+    const int index = bw_c64_file_index(ram, stream->logical);
+    if (index >= 0 && ram[BW_C64_DEVICE + index] == 8 && ram[BW_C64_FILE_COUNT] <= 10) {
+        const int last = --ram[BW_C64_FILE_COUNT];
+        ram[BW_C64_LOGICAL + index] = ram[BW_C64_LOGICAL + last];
+        ram[BW_C64_DEVICE + index] = ram[BW_C64_DEVICE + last];
+        ram[BW_C64_SECONDARY + index] = ram[BW_C64_SECONDARY + last];
+    }
+    if (h->input_file == stream->logical) {
+        h->input_file = 0;
+        if (ram[BW_C64_INPUT] == 8) ram[BW_C64_INPUT] = 0;
+    }
+    free(stream->data);
+    *stream = (bw_c64_stream_t){0};
+}
+static void bw_c64_clear_streams(bw_t* h) {
+    if (h->is_cpc) return;
+    for (int i = 0; i < 10; i++) {
+        if (h->streams[i].data) bw_c64_remove_stream(h, &h->streams[i]);
+    }
+}
+static void bw_c64_io_return(c64_t* s, int value, bool error) {
+    const uint8_t flags = s->cpu.P & ~(M6502_CF | M6502_NF | M6502_ZF);
+    m6502_set_a(&s->cpu, (uint8_t)value);
+    m6502_set_p(&s->cpu, flags | (error ? M6502_CF : 0) |
+        (value == 0 ? M6502_ZF : 0) | (value & M6502_NF));
+    M6502_SET_DATA(s->pins, 0x60);  // return through the guest's own stack
+}
+static void bw_c64_stream_entry(bw_t* h, int pc) {
+    c64_t* s = &h->sys.c64;
+    uint8_t* ram = s->ram;
+    bw_c64_stream_t* stream;
+    switch (pc) {
+        case 0xF34A:  // OPEN
+            if (ram[0xBA] == 8) {
+                h->open_pending = true;
+                h->stopped = true;
+            }
+            break;
+        case 0xF291:  // CLOSE
+            stream = bw_c64_stream(h, s->cpu.A);
+            if (stream) {
+                bw_c64_remove_stream(h, stream);
+                bw_c64_io_return(s, 0, false);
+            }
+            break;
+        case 0xF20E:  // CHKIN
+            if (bw_c64_stream(h, s->cpu.X)) {
+                h->input_file = s->cpu.X;
+                ram[BW_C64_INPUT] = 8;
+                ram[BW_C64_STATUS] = 0;
+                bw_c64_io_return(s, 0, false);
+            }
+            break;
+        case 0xF250:  // CHKOUT
+            if (bw_c64_stream(h, s->cpu.X)) bw_c64_io_return(s, 7, true);
+            break;
+        case 0xF157:  // CHRIN
+        case 0xF13E:  // GETIN
+            stream = ram[BW_C64_INPUT] == 8 ? bw_c64_stream(h, h->input_file) : NULL;
+            if (stream) {
+                const int value = stream->position < stream->length ? stream->data[stream->position++] : 0;
+                ram[BW_C64_STATUS] = stream->position == stream->length ? 0x40 : 0;
+                bw_c64_io_return(s, value, false);
+            }
+            break;
+        case 0xF333:  // CLRCHN: skip native UNTALK for the virtual channel
+            if (h->input_file && ram[BW_C64_INPUT] == 8) ram[BW_C64_INPUT] = 0;
+            h->input_file = 0;
+            break;
+        case 0xF32F:  // CLALL: close virtual files before the native reset
+            bw_c64_clear_streams(h);
+            break;
+    }
+}
+
 static void bw_debug_cb(void* user_data, uint64_t pins) {
     bw_t* h = (bw_t*) user_data;
     bool boundary;
@@ -232,6 +336,9 @@ static void bw_debug_cb(void* user_data, uint64_t pins) {
         boundary = 0 != (pins & M6502_SYNC);
     }
     const int pc = (int)(pins & 0xFFFF);
+    if (boundary && h->drive8_load && pc >= 0xF000 && pc < 0xF400 &&
+        !(pins & M6502_RDY) && (h->sys.c64.cpu_port & C64_CPUPORT_HIRAM))
+        bw_c64_stream_entry(h, pc);
     // Wait until the CPU can consume the opcode. The VIC can hold a
     // fetch pending for several ticks through RDY.
     if (boundary && h->drive8_load && (pc == 0xFFD5 || pc == 0xFFD8) && !(pins & M6502_RDY)) {
@@ -351,13 +458,15 @@ API bw_t* bw_create(int machine,
 
 API void bw_destroy(bw_t* h) {
     if (!h) return;
+    bw_c64_clear_streams(h);
     if (h->is_cpc) cpc_discard(&h->sys.cpc); else c64_discard(&h->sys.c64);
     free(h->rgba);
     free(h);
 }
 
 API void bw_reset(bw_t* h) {
-    h->load_pending = h->save_pending = false;
+    bw_c64_clear_streams(h);
+    h->load_pending = h->save_pending = h->open_pending = false;
     h->in_op_boundary = false;
     if (h->is_cpc) cpc_reset(&h->sys.cpc); else c64_reset(&h->sys.c64);
 }
@@ -365,7 +474,7 @@ API void bw_reset(bw_t* h) {
 API int bw_machine(bw_t* h) { return h->machine; }
 
 API uint32_t bw_exec(bw_t* h, uint32_t micro_seconds) {
-    if (h->load_pending || h->save_pending) return 0;
+    if (h->load_pending || h->save_pending || h->open_pending) return 0;
     h->stopped = false;
     const uint32_t ticks = h->is_cpc ? cpc_exec(&h->sys.cpc, micro_seconds) : c64_exec(&h->sys.c64, micro_seconds);
     const chips_debug_t* dbg = h->is_cpc ? &h->sys.cpc.debug : &h->sys.c64.debug;
@@ -483,7 +592,8 @@ API int bw_quickload(bw_t* h, const uint8_t* data, int size, int start) {
 /* Host service for C64 KERNAL LOAD, VERIFY and SAVE. The guest still
    executes its own JSR and pulls its own return address with the RTS below. */
 API void bw_c64_drive8_load(bw_t* h, int enable) {
-    if (h->is_cpc || h->load_pending || h->save_pending) return;
+    if (h->is_cpc || h->load_pending || h->save_pending || h->open_pending) return;
+    bw_c64_clear_streams(h);
     h->drive8_load = enable != 0;
     bw_update_debug_hook(h);
 }
@@ -528,6 +638,46 @@ API void bw_c64_save_result(bw_t* h, int error) {
     s->ram[0x90] = error ? 1 : 0;
     M6502_SET_DATA(s->pins, 0x60);
     h->save_pending = false;
+}
+
+API int bw_c64_open_pending(bw_t* h) { return h->open_pending ? 1 : 0; }
+API int bw_c64_open_result(bw_t* h, const uint8_t* data, int length, int error) {
+    if (!h->open_pending || h->is_cpc) return 5;
+    c64_t* s = &h->sys.c64;
+    uint8_t* ram = s->ram;
+    const int logical = ram[0xB8];
+    const int secondary = ram[0xB9];
+    const int count = ram[BW_C64_FILE_COUNT];
+    if (!logical) error = 6;
+    else if (bw_c64_file_index(ram, logical) >= 0) error = 2;
+    else if (count >= 10) error = 1;
+    bw_c64_stream_t* stream = NULL;
+    if (!error) {
+        for (int i = 0; i < 10; i++) {
+            if (h->streams[i].data) {
+                if (h->streams[i].secondary == secondary) error = 2;
+            } else if (!stream) stream = &h->streams[i];
+        }
+    }
+    if (!error && (!stream || length < 0 || length > 206114 || (length && !data))) error = 5;
+    if (!error) {
+        stream->data = malloc(length ? (size_t)length : 1);
+        if (!stream->data) error = 5;
+    }
+    if (!error) {
+        if (length) memcpy(stream->data, data, (size_t)length);
+        stream->length = length;
+        stream->logical = (uint8_t)logical;
+        stream->secondary = (uint8_t)secondary;
+        ram[BW_C64_LOGICAL + count] = (uint8_t)logical;
+        ram[BW_C64_DEVICE + count] = 8;
+        ram[BW_C64_SECONDARY + count] = (uint8_t)(secondary | 0x60);
+        ram[BW_C64_FILE_COUNT]++;
+        ram[BW_C64_STATUS] = 0;
+    }
+    bw_c64_io_return(s, error, error != 0);
+    h->open_pending = false;
+    return error;
 }
 
 API void bw_c64_basic_run(bw_t* h) { if (!h->is_cpc) c64_basic_run(&h->sys.c64); }

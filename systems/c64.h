@@ -980,7 +980,10 @@ uint32_t c64_exec(c64_t* sys, uint32_t micro_seconds) {
         // run with debug callback
         for (uint32_t ticks = 0; (ticks < num_ticks) && !(*sys->debug.stopped); ticks++) {
             pins = _c64_tick(sys, pins);
+            // A debugger may replace the value on the data bus for this tick.
+            sys->pins = pins;
             sys->debug.callback.func(sys->debug.callback.user_data, pins);
+            pins = sys->pins;
         }
     }
     sys->pins = pins;
