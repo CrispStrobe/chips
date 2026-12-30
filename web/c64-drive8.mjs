@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import {copyD64, createD64, openD64, sequentialOutputRequest} from './d64.mjs'
+export {D64_LIMIT} from './d64.mjs'
 
 // A C64 session owns this service for as long as it owns the WASM handle.
 // The host calls servicePending() after executing a slice.
 export function createC64Drive8(core, handle) {
-  let c64Disk, writable, lastLoad, lastSave, lastOpen
+  let c64Disk, writable, readOnlyImage, lastLoad, lastSave, lastOpen
   const outputModes = new Map()
   function withMedia(parts, apply) {
     const bytes = parts[0]
@@ -165,9 +166,10 @@ export function createC64Drive8(core, handle) {
       core._bw_c64_close_result(handle, 5)
     }
   }
-  function setDrive8(catalog, writer) {
+  function setDrive8(catalog, writer, input) {
     c64Disk = catalog
     writable = writer
+    readOnlyImage = input?.slice()
     lastLoad = lastSave = lastOpen = undefined
     outputModes.clear()
     core._bw_c64_drive8_load(handle, c64Disk ? 1 : 0)
@@ -178,7 +180,7 @@ export function createC64Drive8(core, handle) {
         const writer = copyD64(bytes)
         setDrive8(openD64(writer.snapshot()), writer)
       } else {
-        setDrive8(bytes === undefined ? undefined : openD64(bytes))
+        setDrive8(bytes === undefined ? undefined : openD64(bytes), undefined, bytes)
       }
     },
     newDrive8(title) {
@@ -191,10 +193,14 @@ export function createC64Drive8(core, handle) {
     },
     servicePending() {
       if (!c64Disk) return
-      if (core._bw_c64_load_pending(handle)) finishDriveLoad()
-      if (core._bw_c64_save_pending(handle)) finishDriveSave()
-      if (core._bw_c64_open_pending(handle)) finishDriveOpen()
-      if (core._bw_c64_close_pending(handle)) finishDriveClose()
+      if (core._bw_c64_load_pending(handle)) { finishDriveLoad(); return 'load' }
+      if (core._bw_c64_save_pending(handle)) { finishDriveSave(); return 'save' }
+      if (core._bw_c64_open_pending(handle)) { finishDriveOpen(); return 'open' }
+      if (core._bw_c64_close_pending(handle)) { finishDriveClose(); return 'save' }
+    },
+    snapshot() {
+      if (!c64Disk) return undefined
+      return {bytes: writable ? writable.snapshot() : readOnlyImage.slice(), writable: Boolean(writable)}
     },
     state() {
       return {
