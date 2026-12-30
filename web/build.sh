@@ -14,7 +14,7 @@ EXPORTS=(
   bw_key_down bw_key_up bw_joystick bw_kbd_scan
   bw_mem_read bw_mem_write bw_mem_read_range bw_mem_write_range bw_ram_ptr bw_ram_size
   bw_quickload bw_c64_basic_run bw_c64_basic_sys bw_cpc_basic_set_end bw_cpc_basic_command
-  bw_cpc_insert_disc bw_cpc_remove_disc bw_cpc_set_upper_rom
+  bw_cpc_insert_disc bw_cpc_copy_disc bw_cpc_remove_disc bw_cpc_set_upper_rom
   bw_audio_ptr bw_audio_count bw_audio_clear
   bw_cpu_reg bw_cpu_op_pc bw_set_breakpoint bw_step bw_stopped
   bw_dev_state bw_c64_restore
@@ -37,9 +37,10 @@ cp "$ROOT/web/NOTICE" "$OUT/NOTICE"
 
 CHIPS_SHA="$(git -C "$ROOT" rev-parse "$(cat "$ROOT/web/UPSTREAM_COMMIT")^{commit}" 2>/dev/null || cat "$ROOT/web/UPSTREAM_COMMIT")"
 EMCC_VER="$("$EMCC" --version | head -1)"
-"${PYTHON:-$(command -v python || command -v python3)}" - "$OUT" "$CHIPS_SHA" "$EMCC_VER" <<'EOF'
+SOURCE_REV="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+"${PYTHON:-$(command -v python || command -v python3)}" - "$OUT" "$CHIPS_SHA" "$EMCC_VER" "$SOURCE_REV" <<'EOF'
 import hashlib, json, os, sys, datetime
-out, sha, ver = sys.argv[1], sys.argv[2], sys.argv[3]
+out, sha, ver, source = sys.argv[1:]
 files = {}
 for name in ["bw-chips.mjs", "bw-chips.wasm", "LICENSE", "NOTICE"]:
     p = os.path.join(out, name)
@@ -51,8 +52,10 @@ manifest = {
     "upstream": {"repo": "https://github.com/floooh/chips", "commit": sha, "license": "Zlib"},
     "build_date": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),
     "emcc_version": ver,
+    "source": {"repo": "https://github.com/CrispStrobe/chips", "branch": "bw-web", "commit": source, "build": "web/build.sh"},
     "files": files,
     "local_patches": [
+        "web/bw-chips.c: validate CPC DSK layout before insertion and export mounted sector data",
         "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
         "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",
         "chips/z80.h: Q latch for SCF/CCF X/Y, repeating block-instruction flags (SingleStepTests z80 v1 1604/1604)",

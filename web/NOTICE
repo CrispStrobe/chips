@@ -102,3 +102,8 @@ with the port C handshake/status bits (STB, IBF, ACK, OBF, INTR, INTE) were
 added; systems/cpc.h feeds the CPC's port C input levels. chips/mc6845.h:
 on the UM6845R the VSYNC width counter is clocked by HSYNC. Same zlib
 licence.
+
+CPC disk wrapper changes
+------------------------
+web/bw-chips.c validates DSK track and sector bounds before mounting and
+exposes the mounted disk bytes after pending controller transfers complete.

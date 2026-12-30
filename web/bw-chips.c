@@ -109,6 +109,9 @@
             and presses Return -- the same trick chips' cpc_quickload uses.
             BASIC must be waiting at the Ready prompt.
         int  bw_cpc_insert_disc(bw_t* h, const uint8_t* dsk, int size)  // .DSK
+        int  bw_cpc_copy_disc(bw_t* h, uint8_t* dst, int capacity)
+            Return DSK byte count, 0 for no disc, or -1 during a transfer.
+            Pass NULL to query size. A short buffer receives no data.
         void bw_cpc_remove_disc(bw_t* h)
         int  bw_cpc_set_upper_rom(bw_t* h, int slot, const uint8_t* rom, int size)
             Installs a 16 KiB upper ROM in slot 0..15 (size 0 removes it).
@@ -477,9 +480,48 @@ API void bw_cpc_basic_command(bw_t* h, const char* cmd) {
     cpc_key_down(&h->sys.cpc, 0x0D);
     cpc_key_up(&h->sys.cpc, 0x0D);
 }
+/* Validate the complete layout before the core ejects the current disc.
+   The controller stores sector offsets into its copy of this exact image. */
+static bool bw_cpc_valid_dsk(const uint8_t* dsk, int size) {
+    if (!dsk || size <= 256 || size > FDD_MAX_DISC_SIZE) return false;
+    const bool extended = memcmp(dsk, "EXTENDED", 8) == 0;
+    if (!extended && memcmp(dsk, "MV - CPC", 8) != 0) return false;
+    const int tracks = dsk[0x30];
+    const int sides = dsk[0x31];
+    if (tracks < 1 || tracks > FDD_MAX_TRACKS || sides < 1 || sides > FDD_MAX_SIDES) return false;
+    const int normal_size = dsk[0x32] | (dsk[0x33] << 8);
+    int offset = 256;
+    for (int i = 0; i < tracks * sides; i++) {
+        const int length = extended ? (dsk[0x34 + i] << 8) : normal_size;
+        if (extended && length == 0) continue;
+        if (length < 256 || length > size - offset) return false;
+        const uint8_t* track = dsk + offset;
+        if (memcmp(track, "Track-Info", 10) != 0 || track[0x15] > FDD_MAX_SECTORS) return false;
+        if (!extended && track[0x14] > 7) return false;
+        int remaining = length - 256;
+        for (int sector = 0; sector < track[0x15]; sector++) {
+            const uint8_t* info = track + 0x18 + 8 * sector;
+            const int bytes = extended ? (info[6] | (info[7] << 8)) : (128 << track[0x14]);
+            if (bytes <= 0 || bytes > remaining) return false;
+            remaining -= bytes;
+        }
+        offset += length;
+    }
+    return true;
+}
+
 API int bw_cpc_insert_disc(bw_t* h, const uint8_t* dsk, int size) {
-    if (!h->is_cpc || !dsk || size <= 0) return 0;
+    if (!h->is_cpc || !bw_cpc_valid_dsk(dsk, size)) return 0;
     return cpc_insert_disc(&h->sys.cpc, (chips_range_t){ (void*)dsk, (size_t)size }) ? 1 : 0;
+}
+API int bw_cpc_copy_disc(bw_t* h, uint8_t* dst, int capacity) {
+    if (!h->is_cpc || !h->sys.cpc.fdd.has_disc) return 0;
+    const upd765_t* fdc = &h->sys.cpc.fdc;
+    if (fdc->phase == UPD765_PHASE_COMMAND || fdc->phase == UPD765_PHASE_EXEC) return -1;
+    const fdd_t* drive = &h->sys.cpc.fdd;
+    const int size = drive->data_size;
+    if (dst && capacity >= size) memcpy(dst, drive->data, (size_t)size);
+    return size;
 }
 API void bw_cpc_remove_disc(bw_t* h) { if (h->is_cpc) cpc_remove_disc(&h->sys.cpc); }
 API int bw_cpc_set_upper_rom(bw_t* h, int slot, const uint8_t* data, int size) {
