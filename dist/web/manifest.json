@@ -6,34 +6,34 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-30T18:48:08+00:00",
+  "build_date": "2026-12-30T19:14:28+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "source": {
     "repo": "https://github.com/CrispStrobe/chips",
     "branch": "bw-web",
-    "commit": "ec0e807833f9e8ce853f36babe4ac2c80e1f7ba3",
+    "commit": "d5113df274ffe8168a9b184949fdc6335fb089ac",
     "build": "web/build.sh"
   },
   "files": {
     "bw-chips.mjs": {
-      "sha256": "c1af59ca7440032d5a21c2a7d8b3ffeafcc5fc9f89d62a91a6b35ccfdf7685d8",
-      "size": 13533
+      "sha256": "0ab4c56953d0053813fc67c8406e1788af095d2dadb21e0984904f3cb9d36fe1",
+      "size": 13745
     },
     "bw-chips.wasm": {
-      "sha256": "0304f0cbd1b0a1daebe0a0a87bb74cd194c3c4738c1171af016ea44bebcbec5d",
-      "size": 178554
+      "sha256": "e46744c99cfbcbb3a9e3b33b4956be7d0de4f8746eaa4eda24ecabc517d523e0",
+      "size": 178838
     },
     "LICENSE": {
       "sha256": "0c692ece632a8ec6d2a566c9234fdabda655644e6abc70027da9ff7c35e48634",
       "size": 893
     },
     "NOTICE": {
-      "sha256": "9211306c7d1147c09150c7aff34b5d39c62dbd531d68591845323fbac56d7904",
-      "size": 6467
+      "sha256": "839f3e2b0bb2ce3bdb34dff73c327b308332049e38dda642c0eff77292d97da5",
+      "size": 6540
     }
   },
   "local_patches": [
-    "web/bw-chips.c: optional host service for device 8 at C64 KERNAL LOAD",
+    "web/bw-chips.c: optional host service for device 8 at C64 KERNAL LOAD, VERIFY and SAVE",
     "web/bw-chips.c: validate CPC DSK layout before insertion and export mounted sector data",
     "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
     "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",
