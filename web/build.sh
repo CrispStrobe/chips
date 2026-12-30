@@ -13,7 +13,8 @@ EXPORTS=(
   bw_palette_ptr bw_palette_count bw_rgba
   bw_key_down bw_key_up bw_joystick bw_kbd_scan
   bw_mem_read bw_mem_write bw_mem_read_range bw_mem_write_range bw_ram_ptr bw_ram_size
-  bw_quickload bw_c64_basic_run bw_c64_basic_sys bw_cpc_basic_set_end bw_cpc_basic_command
+  bw_quickload bw_c64_basic_run bw_c64_basic_sys
+  bw_c64_drive8_load bw_c64_load_pending bw_c64_load_result bw_cpc_basic_set_end bw_cpc_basic_command
   bw_cpc_insert_disc bw_cpc_copy_disc bw_cpc_remove_disc bw_cpc_set_upper_rom
   bw_audio_ptr bw_audio_count bw_audio_clear
   bw_cpu_reg bw_cpu_op_pc bw_set_breakpoint bw_step bw_stopped
@@ -55,6 +56,7 @@ manifest = {
     "source": {"repo": "https://github.com/CrispStrobe/chips", "branch": "bw-web", "commit": source, "build": "web/build.sh"},
     "files": files,
     "local_patches": [
+        "web/bw-chips.c: optional host service for device 8 at C64 KERNAL LOAD",
         "web/bw-chips.c: validate CPC DSK layout before insertion and export mounted sector data",
         "systems/cpc.h: upper ROM slots 0..15 (cpc_set_upper_rom)",
         "systems/cpc.h: PPI port A reads &FF when the PSG bus is inactive",

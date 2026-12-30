@@ -188,6 +188,8 @@ typedef struct {
     int breakpoint;     // -1: none
     int op_pc;          // -1: not tracked
     bool in_op_boundary;
+    bool drive8_load;
+    bool load_pending;
     // audio ring (linear, drained by JS)
     int audio_count;
     float audio[BW_AUDIO_BUF];
@@ -228,9 +230,19 @@ static void bw_debug_cb(void* user_data, uint64_t pins) {
     } else {
         boundary = 0 != (pins & M6502_SYNC);
     }
+    const int pc = (int)(pins & 0xFFFF);
+    // Wait until the CPU can consume the opcode. The VIC can hold a
+    // fetch pending for several ticks through RDY.
+    if (boundary && h->drive8_load && pc == 0xFFD5 && !(pins & M6502_RDY)) {
+        c64_t* s = &h->sys.c64;
+        if ((s->cpu_port & C64_CPUPORT_HIRAM) && s->cpu.A == 0 &&
+            s->ram[0xBA] == 8 && s->ram[0x330] == 0xA5 && s->ram[0x331] == 0xF4) {
+            h->load_pending = true;
+            h->stopped = true;
+        }
+    }
     // only react on the rising edge (Z80 wait states can stretch M1)
     if (boundary && !h->in_op_boundary) {
-        const int pc = (int)(pins & 0xFFFF);
         h->op_pc = pc;
         if (h->step || (pc == h->breakpoint)) {
             h->step = false;
@@ -242,7 +254,7 @@ static void bw_debug_cb(void* user_data, uint64_t pins) {
 
 static void bw_update_debug_hook(bw_t* h) {
     chips_debug_t* dbg = h->is_cpc ? &h->sys.cpc.debug : &h->sys.c64.debug;
-    if (h->step || h->breakpoint >= 0) {
+    if (h->step || h->breakpoint >= 0 || h->drive8_load) {
         dbg->callback.func = bw_debug_cb;
         dbg->callback.user_data = h;
         dbg->stopped = &h->stopped;
@@ -342,16 +354,19 @@ API void bw_destroy(bw_t* h) {
 }
 
 API void bw_reset(bw_t* h) {
+    h->load_pending = false;
+    h->in_op_boundary = false;
     if (h->is_cpc) cpc_reset(&h->sys.cpc); else c64_reset(&h->sys.c64);
 }
 
 API int bw_machine(bw_t* h) { return h->machine; }
 
 API uint32_t bw_exec(bw_t* h, uint32_t micro_seconds) {
+    if (h->load_pending) return 0;
     h->stopped = false;
     const uint32_t ticks = h->is_cpc ? cpc_exec(&h->sys.cpc, micro_seconds) : c64_exec(&h->sys.c64, micro_seconds);
     const chips_debug_t* dbg = h->is_cpc ? &h->sys.cpc.debug : &h->sys.c64.debug;
-    if (!h->step && (h->breakpoint < 0) && dbg->callback.func) {
+    if (!h->step && (h->breakpoint < 0) && !h->drive8_load && dbg->callback.func) {
         bw_update_debug_hook(h);    // single step finished: remove the per-tick hook again
     }
     return ticks;
@@ -462,6 +477,37 @@ API int bw_quickload(bw_t* h, const uint8_t* data, int size, int start) {
     if (start) c64_basic_run(&h->sys.c64);
     return 1;
 }
+/* Read-only host service at the C64 KERNAL LOAD boundary. The guest still
+   executes its own JSR and pulls its own return address with the RTS below. */
+API void bw_c64_drive8_load(bw_t* h, int enable) {
+    if (h->is_cpc || h->load_pending) return;
+    h->drive8_load = enable != 0;
+    bw_update_debug_hook(h);
+}
+API int bw_c64_load_pending(bw_t* h) { return h->load_pending ? 1 : 0; }
+API int bw_c64_load_result(bw_t* h, const uint8_t* data, int length, int address, int error) {
+    if (!h->load_pending || h->is_cpc) return 0;
+    if (!error && (!data || length <= 0 || address < 0 || address >= 65536 || length > 65536 - address))
+        return 0;
+    c64_t* s = &h->sys.c64;
+    const uint8_t flags = s->cpu.P & ~M6502_CF;
+    if (error) {
+        m6502_set_a(&s->cpu, (uint8_t)error);
+        m6502_set_p(&s->cpu, flags | M6502_CF);
+    } else {
+        memcpy(s->ram + address, data, (size_t)length);
+        const int end = address + length;
+        m6502_set_x(&s->cpu, (uint8_t)end);
+        m6502_set_y(&s->cpu, (uint8_t)(end >> 8));
+        m6502_set_a(&s->cpu, 0);
+        m6502_set_p(&s->cpu, flags);
+        s->ram[0x90] = 0;
+    }
+    M6502_SET_DATA(s->pins, 0x60);   // RTS in the fetched instruction slot
+    h->load_pending = false;
+    return 1;
+}
+
 API void bw_c64_basic_run(bw_t* h) { if (!h->is_cpc) c64_basic_run(&h->sys.c64); }
 API void bw_c64_basic_sys(bw_t* h, int addr) { if (!h->is_cpc) c64_basic_syscall(&h->sys.c64, (uint16_t)addr); }
 
