@@ -36,6 +36,7 @@ nice -n 19 "$EMCC" "$ROOT/web/bw-chips.c" -I"$ROOT" \
 
 cp "$ROOT/LICENSE" "$OUT/LICENSE"
 cp "$ROOT/web/NOTICE" "$OUT/NOTICE"
+cp "$ROOT/web/d64.mjs" "$ROOT/web/c64-drive8.mjs" "$ROOT/web/LICENSE-MPL-2.0" "$OUT/"
 
 CHIPS_SHA="$(git -C "$ROOT" rev-parse --verify "$(cat "$ROOT/web/UPSTREAM_COMMIT")^{commit}" 2>/dev/null || cat "$ROOT/web/UPSTREAM_COMMIT")"
 EMCC_VER="$("$EMCC" --version | head -1)"
@@ -44,7 +45,7 @@ SOURCE_REV="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
 import hashlib, json, os, sys, datetime
 out, sha, ver, source = sys.argv[1:]
 files = {}
-for name in ["bw-chips.mjs", "bw-chips.wasm", "LICENSE", "NOTICE"]:
+for name in ["bw-chips.mjs", "bw-chips.wasm", "LICENSE", "NOTICE", "d64.mjs", "c64-drive8.mjs", "LICENSE-MPL-2.0"]:
     p = os.path.join(out, name)
     data = open(p, "rb").read()
     files[name] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
