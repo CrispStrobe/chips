@@ -57,14 +57,22 @@ function checkWritableName(name) {
     throw Error('Use a filename of 1–16 characters without wildcards or DOS syntax')
 }
 
-export function sequentialOutputRequest(request) {
-  const match = /^(?:(@0:)|0:)?([^,:]+), *(?:(?:S *, *)?(A)|S *, *W) *$/.exec(request)
+const streamTypes = {S: 'SEQ', P: 'PRG', U: 'USR'}
+
+export function dataOutputRequest(request) {
+  const match = /^(?:(@0:)|0:)?([^,:]+), *(?:(?:(S(?:EQ)?|U(?:SR)?) *, *)?(A)|(S(?:EQ)?|U(?:SR)?) *, *W(?:RITE)?) *$/.exec(request)
   if (!match) return undefined
-  const [, replace, filename, append] = match
+  const [, replace, filename, appendType, append, writeType] = match
   if (replace && append) throw Error('Choose append or replacement')
   const name = Uint8Array.from(filename, char => char.charCodeAt(0))
   checkWritableName(name)
-  return {name, mode: append ? 'append' : replace ? 'replace' : 'create'}
+  return {name, mode: append ? 'append' : replace ? 'replace' : 'create',
+    type: streamTypes[(appendType || writeType || 'S')[0]]}
+}
+
+export function sequentialOutputRequest(request) {
+  const result = dataOutputRequest(request)
+  if (result?.type === 'SEQ') return {name: result.name, mode: result.mode}
 }
 
 function countFree(bytes, track) {
@@ -162,6 +170,26 @@ export function openD64(input) {
     blocksFree = count
   }
 
+  function readStream(request, expectedType) {
+    const match = /^(?:0:)?([^,:]+)(?:, *(?:(S(?:EQ)?|P(?:RG)?|U(?:SR)?)(?: *, *R(?:EAD)?)?|R(?:EAD)?) *)?$/.exec(request)
+    const type = match?.[2] && streamTypes[match[2][0]]
+    if (!match || (expectedType && type && type !== expectedType))
+      throw Error(expectedType ? 'Use a sequential filename with optional ,S,R' : 'Use a filename with optional type and read mode')
+    const wanted = expectedType || type
+    const pattern = Uint8Array.from(match[1], char => char.charCodeAt(0))
+    const file = files.find(({flags, nameBytes, type: kind}) =>
+      (flags & 0x8f) >= 0x81 && (flags & 0x8f) <= 0x83 && (!wanted || kind === wanted) && matches(nameBytes, pattern))
+    return file && readFile(file)
+  }
+  function readDataForUpdate(name, type) {
+    const matching = files.filter(({nameBytes}) => sameName(nameBytes, name))
+    if (matching.length !== 1 || !(matching[0].flags & 0x80))
+      throw Error('Choose an existing closed file')
+    if (matching[0].type !== type) throw Error('File type mismatch')
+    if (matching[0].flags & 0x40) throw Error('File is locked')
+    return readFile(matching[0])
+  }
+
   return {
     title,
     tracks,
@@ -217,21 +245,10 @@ export function openD64(input) {
         throw Error('Copy requires a closed PRG, SEQ or USR file')
       return {type: file.flags & 7, bytes: readFile(file)}
     },
-    readSequentialForUpdate(name) {
-      const matching = files.filter(({nameBytes}) => sameName(nameBytes, name))
-      if (matching.length !== 1 || (matching[0].flags & 0x8f) !== 0x81)
-        throw Error('Choose an existing closed sequential file')
-      if (matching[0].flags & 0x40) throw Error('Sequential file is locked')
-      return readFile(matching[0])
-    },
-    readSequential(request) {
-      const match = /^(?:0:)?([^,:]+)(?:, *S *(?:, *R *)?)?$/.exec(request)
-      if (!match) throw Error('Use a sequential filename with optional ,S,R')
-      const pattern = Uint8Array.from(match[1], char => char.charCodeAt(0))
-      const file = files.find(({flags, nameBytes}) => (flags & 0x8f) === 0x81 && matches(nameBytes, pattern))
-      if (!file) return undefined
-      return readFile(file)
-    }
+    readDataForUpdate,
+    readSequentialForUpdate(name) { return readDataForUpdate(name, 'SEQ') },
+    readSequential(request) { return readStream(request, 'SEQ') },
+    readDataFile(request) { return readStream(request) }
   }
 }
 
@@ -433,6 +450,26 @@ function writableD64(image) {
     return 0
   }
 
+  function saveDataFile(name, bytes, mode, type) {
+    const flags = type === 'SEQ' ? 0x81 : type === 'USR' ? 0x83 : 0
+    if (!flags) throw Error('Choose SEQ or USR output')
+    if (mode === 'create') {
+      writeFile(name, bytes, flags)
+      return
+    }
+    if (mode !== 'append' && mode !== 'replace') throw Error('Unknown sequential write mode')
+    if (!(bytes instanceof Uint8Array)) throw Error('Invalid D64 file contents')
+    const previous = openD64(image).readDataForUpdate(name, type)
+    if (mode === 'append') {
+      if (previous.length + bytes.length > 664 * 254) throw Error('D64 disk is full')
+      const combined = new Uint8Array(previous.length + bytes.length)
+      combined.set(previous)
+      combined.set(bytes, previous.length)
+      bytes = combined
+    }
+    writeFile(name, bytes, flags, true)
+  }
+
   return {
     snapshot() { return image.slice() },
     clearDirectory(title) {
@@ -504,22 +541,7 @@ function writableD64(image) {
       if (address + program.length - 2 > 65536) throw Error('PRG exceeds C64 memory')
       writeFile(name, program, 0x82, replace)
     },
-    saveSequential(name, bytes, mode = 'create') {
-      if (mode === 'create') {
-        writeFile(name, bytes, 0x81)
-        return
-      }
-      if (mode !== 'append' && mode !== 'replace') throw Error('Unknown sequential write mode')
-      if (!(bytes instanceof Uint8Array)) throw Error('Invalid D64 file contents')
-      const previous = openD64(image).readSequentialForUpdate(name)
-      if (mode === 'append') {
-        if (previous.length + bytes.length > 664 * 254) throw Error('D64 disk is full')
-        const combined = new Uint8Array(previous.length + bytes.length)
-        combined.set(previous)
-        combined.set(bytes, previous.length)
-        bytes = combined
-      }
-      writeFile(name, bytes, 0x81, true)
-    }
+    saveDataFile,
+    saveSequential(name, bytes, mode = 'create') { saveDataFile(name, bytes, mode, 'SEQ') }
   }
 }
