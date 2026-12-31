@@ -20,7 +20,7 @@ export function createC64Drive8(core, handle) {
   const dosMessages = {
     0: 'OK', 1: 'FILES SCRATCHED', 23: 'READ ERROR', 25: 'WRITE ERROR', 26: 'WRITE PROTECT ON',
     30: 'SYNTAX ERROR', 60: 'WRITE FILE OPEN', 62: 'FILE NOT FOUND',
-    63: 'FILE EXISTS', 72: 'DISK FULL', 73: 'CRISPEMU DRIVE'
+    63: 'FILE EXISTS', 64: 'FILE TYPE MISMATCH', 72: 'DISK FULL', 73: 'CRISPEMU DRIVE'
   }
   function dosStatus(code, track = 0) {
     const bytes = new TextEncoder().encode(String(code).padStart(2, '0') + ',' + dosMessages[code] + ',' +
@@ -89,17 +89,18 @@ export function createC64Drive8(core, handle) {
     const verify = core._bw_cpu_reg(handle, 3) === 1
     const name = driveFilename()
     const filename = String.fromCharCode(...name)
+    const pattern = filename.startsWith('0:') ? name.subarray(2) : name
     const requestedAddress = core._bw_cpu_reg(handle, 4) | core._bw_cpu_reg(handle, 5) << 8
     let failure = 23
     try {
-      if (!name.length) {
+      if (!pattern.length) {
         dosStatus(30)
         core._bw_c64_load_result(handle, 0, 0, 0, 8)
         lastLoad = {filename, error: 'Missing filename'}
         return
       }
       const directory = filename.startsWith('$')
-      const entry = directory ? undefined : c64Disk.findPrg(name)
+      const entry = directory ? undefined : c64Disk.findPrg(pattern)
       if (!directory && entry === undefined) {
         failure = 62
         throw Error('File not found')
@@ -123,8 +124,10 @@ export function createC64Drive8(core, handle) {
   }
 
   function finishDriveSave() {
-    const name = driveFilename()
-    const filename = String.fromCharCode(...name)
+    const request = driveFilename()
+    const filename = String.fromCharCode(...request)
+    const replace = filename.startsWith('@0:')
+    const name = request.subarray(replace ? 3 : filename.startsWith('0:') ? 2 : 0)
     const sequence = (lastSave?.sequence ?? 0) + 1
     let errorCode = 5, failure = 25
     try {
@@ -142,7 +145,7 @@ export function createC64Drive8(core, handle) {
       const start = peek(zp) | peek((zp + 1) & 255) << 8
       const end = core._bw_cpu_reg(handle, 4) | core._bw_cpu_reg(handle, 5) << 8
       if (end <= start) throw Error('SAVE needs a nonempty memory range')
-      if (c64Disk.hasFile(name)) {
+      if (!replace && c64Disk.hasFile(name)) {
         errorCode = 2
         failure = 63
         throw Error('File already exists')
@@ -150,13 +153,14 @@ export function createC64Drive8(core, handle) {
       const program = new Uint8Array(end - start + 2)
       program.set([start & 255, start >> 8])
       program.set(core.HEAPU8.subarray(ramStart + start, ramStart + end), 2)
-      writable.savePrg(name, program)
+      writable.savePrg(name, program, {replace})
       c64Disk = openD64(writable.snapshot())
       lastSave = {filename, sequence, address: start, bytes: end - start}
       core._bw_c64_save_result(handle, 0)
       dosStatus(0)
     } catch (error) {
-      dosStatus(/disk is full|directory is full/.test(error.message) ? 72 : failure)
+      const diskErrors = {'File is locked': 26, 'File type mismatch': 64, 'File already exists': 63}
+      dosStatus(diskErrors[error.message] ?? (/disk is full|directory is full/.test(error.message) ? 72 : failure))
       lastSave = {filename, sequence, error: error.message}
       core._bw_c64_save_result(handle, errorCode)
     }
