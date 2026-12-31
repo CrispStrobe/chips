@@ -201,6 +201,8 @@ typedef struct {
     bool save_pending;
     bool open_pending;
     uint8_t input_file, output_file, closing_file, dos_file;
+    bool closing_drive;
+    int close_error;
     uint8_t dos_text[64];
     int dos_length, dos_position;
     bw_c64_stream_t streams[10];
@@ -287,6 +289,23 @@ static void bw_c64_io_return(c64_t* s, int value, bool error) {
         (value == 0 ? M6502_ZF : 0) | (value & M6502_NF));
     M6502_SET_DATA(s->pins, 0x60);  // return through the guest's own stack
 }
+// A command-channel CLOSE releases readers and gives the host each writer
+// while the guest remains stopped at the original CLOSE call.
+static void bw_c64_next_drive_close(bw_t* h) {
+    for (int i = 0; i < 10; i++) {
+        bw_c64_stream_t* stream = &h->streams[i];
+        if (!stream->data || stream->command) continue;
+        if (stream->writing) {
+            h->closing_file = stream->logical;
+            h->stopped = true;
+            return;
+        }
+        bw_c64_remove_stream(h, stream);
+    }
+    h->closing_drive = false;
+    h->sys.c64.ram[BW_C64_STATUS] = h->close_error ? 1 : 0;
+    bw_c64_io_return(&h->sys.c64, h->close_error, h->close_error != 0);
+}
 static bool bw_c64_stream_write(bw_c64_stream_t* stream, uint8_t byte) {
     // At most 664 data blocks on a newly formatted 35-track disk.
     const int limit = 664 * 254;
@@ -344,6 +363,11 @@ static void bw_c64_stream_entry(bw_t* h, int pc) {
             if (stream && stream->writing && !stream->command) {
                 h->closing_file = stream->logical;
                 h->stopped = true;
+            } else if (stream && stream->command) {
+                bw_c64_remove_stream(h, stream);
+                h->closing_drive = true;
+                h->close_error = 0;
+                bw_c64_next_drive_close(h);
             } else if (stream) {
                 bw_c64_remove_stream(h, stream);
                 bw_c64_io_return(s, 0, false);
@@ -550,6 +574,8 @@ API void bw_reset(bw_t* h) {
     bw_c64_clear_streams(h);
     h->load_pending = h->save_pending = h->open_pending = false;
     h->closing_file = h->dos_file = 0;
+    h->closing_drive = false;
+    h->close_error = 0;
     if (h->drive8_load) bw_c64_dos_ready(h);
     h->in_op_boundary = false;
     if (h->is_cpc) cpc_reset(&h->sys.cpc); else c64_reset(&h->sys.c64);
@@ -820,6 +846,10 @@ API int bw_c64_dos_data_files(bw_t* h, int close) {
     }
     return count;
 }
+API int bw_c64_writer_open(bw_t* h, int logical) {
+    bw_c64_stream_t* stream = h->is_cpc ? NULL : bw_c64_stream(h, logical);
+    return stream && stream->writing && !stream->command;
+}
 API int bw_c64_close_pending(bw_t* h) { return h->closing_file; }
 API const uint8_t* bw_c64_close_name(bw_t* h) {
     bw_c64_stream_t* stream = h->closing_file ? bw_c64_stream(h, h->closing_file) : NULL;
@@ -838,8 +868,13 @@ API void bw_c64_close_result(bw_t* h, int error) {
     if (!stream) return;
     bw_c64_remove_stream(h, stream);
     h->closing_file = 0;
-    h->sys.c64.ram[BW_C64_STATUS] = error ? 1 : 0;
-    bw_c64_io_return(&h->sys.c64, error, error != 0);
+    if (h->closing_drive) {
+        if (!h->close_error) h->close_error = error;
+        bw_c64_next_drive_close(h);
+    } else {
+        h->sys.c64.ram[BW_C64_STATUS] = error ? 1 : 0;
+        bw_c64_io_return(&h->sys.c64, error, error != 0);
+    }
 }
 
 API void bw_c64_basic_run(bw_t* h) { if (!h->is_cpc) c64_basic_run(&h->sys.c64); }

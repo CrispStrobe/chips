@@ -8,8 +8,9 @@ export function createC64Drive8(core, handle) {
   let c64Disk, writable, readOnlyImage, lastLoad, lastSave, lastOpen, lastDos
   const outputRequests = new Map()
   function outputNameInUse(name) {
-    for (const {name: openName} of outputRequests.values()) {
-      if (openName.length === name.length && openName.every((byte, i) => byte === name[i])) return true
+    for (const [logical, {name: openName}] of outputRequests) {
+      if (!core._bw_c64_writer_open(handle, logical)) outputRequests.delete(logical)
+      else if (openName.length === name.length && openName.every((byte, i) => byte === name[i])) return true
     }
     return false
   }
@@ -263,7 +264,8 @@ export function createC64Drive8(core, handle) {
 
   function finishDriveClose() {
     const logicalFile = core._bw_c64_close_pending(handle)
-    const {mode, type} = outputRequests.get(logicalFile)
+    const request = outputRequests.get(logicalFile)
+    const {mode, type} = request ?? {}
     outputRequests.delete(logicalFile)
     const nameAddress = core._bw_c64_close_name(handle) >>> 0
     const paddedName = core.HEAPU8.subarray(nameAddress, nameAddress + 17)
@@ -271,6 +273,7 @@ export function createC64Drive8(core, handle) {
     const filename = String.fromCharCode(...name)
     const sequence = (lastSave?.sequence ?? 0) + 1
     try {
+      if (!request) throw Error('Missing open write channel')
       const length = core._bw_c64_close_size(handle)
       if (length < 0) throw Error('Data file exceeded the output buffer')
       const dataAddress = core._bw_c64_close_data(handle) >>> 0
@@ -278,11 +281,11 @@ export function createC64Drive8(core, handle) {
       c64Disk = openD64(writable.snapshot())
       lastSave = {filename, sequence, bytes: length, type}
       core._bw_c64_close_result(handle, 0)
-      dosStatus(0)
+      return 0
     } catch (error) {
-      dosStatus(/disk is full|directory is full/.test(error.message) ? 72 : 25)
       lastSave = {filename, sequence, error: error.message, type}
       core._bw_c64_close_result(handle, 5)
+      return /disk is full|directory is full/.test(error.message) ? 72 : 25
     }
   }
   function setDrive8(catalog, writer, input) {
@@ -315,7 +318,15 @@ export function createC64Drive8(core, handle) {
       if (core._bw_c64_load_pending(handle)) { finishDriveLoad(); return 'load' }
       if (core._bw_c64_save_pending(handle)) { finishDriveSave(); return 'save' }
       if (core._bw_c64_open_pending(handle)) return finishDriveOpen() ? 'save' : 'open'
-      if (core._bw_c64_close_pending(handle)) { finishDriveClose(); return 'save' }
+      if (core._bw_c64_close_pending(handle)) {
+        let failure = 0
+        do {
+          const status = finishDriveClose()
+          if (!failure) failure = status
+        } while (core._bw_c64_close_pending(handle))
+        dosStatus(failure)
+        return 'save'
+      }
       if (core._bw_c64_dos_pending(handle)) return finishDosWrite() ? 'save' : 'dos'
     },
     snapshot() {
