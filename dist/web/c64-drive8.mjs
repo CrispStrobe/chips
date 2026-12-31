@@ -27,22 +27,40 @@ export function createC64Drive8(core, handle) {
   const dosMessages = {
     0: 'OK', 1: 'FILES SCRATCHED', 23: 'READ ERROR', 25: 'WRITE ERROR', 26: 'WRITE PROTECT ON',
     30: 'SYNTAX ERROR', 60: 'WRITE FILE OPEN', 62: 'FILE NOT FOUND',
-    63: 'FILE EXISTS', 64: 'FILE TYPE MISMATCH', 72: 'DISK FULL', 73: 'CRISPEMU DRIVE'
+    63: 'FILE EXISTS', 64: 'FILE TYPE MISMATCH', 66: 'ILLEGAL TRACK OR SECTOR', 70: 'NO CHANNEL',
+    72: 'DISK FULL', 73: 'CRISPEMU DRIVE', 74: 'DRIVE NOT READY'
   }
-  function dosStatus(code, track = 0) {
+  function dosStatus(code, track = 0, sector = 0) {
     const bytes = new TextEncoder().encode(String(code).padStart(2, '0') + ',' + dosMessages[code] + ',' +
-      String(track).padStart(2, '0') + ',00\r')
+      String(track).padStart(2, '0') + ',' + String(sector).padStart(2, '0') + '\r')
     withMedia([bytes], (ptr, size) => core._bw_c64_dos_status(handle, ptr, size))
   }
   function dosCommand(command) {
-    let code = 30, track = 0, operation
+    let code = 30, track = 0, sector = 0, operation
     const text = command.trim()
     const rename = /^R(?:ENAME)?0?:([^=]+)=([^=]+)$/.exec(text)
     const copy = /^C(?:OPY)?0?:([^=,:]+)=((?:0:)?[^=,:]+(?:,(?:0:)?[^=,:]+){0,3})$/.exec(text)
     const scratch = /^S(?:CRATCH)?0?:([^,:]+(?:,(?:0:)?[^,:]+)*)$/.exec(text)
     const validate = /^V(?:ALIDATE)?0?$/.test(text)
+    const blockRead = /^U1 *:? *(\d{1,2})[ ,]+(\d)[ ,]+(\d{1,2})[ ,]+(\d{1,2})$/.exec(text)
+    const seek = /^B-P *:? *(\d{1,2})[ ,]+(\d{1,3})$/.exec(text)
     const format = /^N(?:EW)?0?:([^,:]+)(?:,([^,:]+))?$/.exec(text)
-    if (/^(?:I(?:NITIALIZE)?0?|UJ)$/.test(text)) {
+    if (blockRead) {
+      const [, channel, drive, diskTrack, diskSector] = blockRead.map(Number)
+      if (drive !== 0) code = 74
+      else {
+        try {
+          const block = c64Disk.readSector(diskTrack, diskSector)
+          code = withMedia([block], pointer => core._bw_c64_buffer(handle, channel, pointer, 0))
+        } catch (error) {
+          code = /Invalid D64 sector/.test(error.message) ? 66 : 23
+          track = diskTrack
+          sector = diskSector
+        }
+      }
+    } else if (seek) {
+      code = core._bw_c64_buffer(handle, Number(seek[1]), 0, Number(seek[2]))
+    } else if (/^(?:I(?:NITIALIZE)?0?|UJ)$/.test(text)) {
       core._bw_c64_dos_data_files(handle, 1)
       outputRequests.clear()
       code = text === 'UJ' ? 73 : 0
@@ -81,8 +99,9 @@ export function createC64Drive8(core, handle) {
       c64Disk = openD64(writable.snapshot())
       lastSave = {...operation, sequence: (lastSave?.sequence ?? 0) + 1}
     }
-    dosStatus(code, track)
-    lastDos = {command, code, message: dosMessages[code], ...(track ? {track} : {})}
+    dosStatus(code, track, sector)
+    lastDos = {command, code, message: dosMessages[code],
+      ...(track ? {track} : {}), ...(sector ? {sector} : {})}
     return Boolean(operation)
   }
   function finishDosWrite() {
@@ -196,11 +215,12 @@ export function createC64Drive8(core, handle) {
       else if (filename) return dosCommand(filename.length <= 64 ? filename : '')
       return false
     }
+    const direct = filename === '#' && secondary >= 2 && secondary <= 14
     let bytes, output, error = 0, detail, failure = 30
     if (secondary === 1 || secondary > 15) {
       error = 7
       detail = 'Use a sequential data channel on drive 8'
-    } else {
+    } else if (!direct) {
       try {
         output = dataOutputRequest(filename)
         if (output && !writable) {
@@ -237,7 +257,9 @@ export function createC64Drive8(core, handle) {
     }
     let result
     try {
-      if (output && !error) {
+      if (direct) {
+        result = core._bw_c64_open_buffer(handle)
+      } else if (output && !error) {
         result = withMedia([output.name], (ptr, size) => core._bw_c64_open_writer(handle, ptr, size))
       } else {
         result = withMedia([bytes?.length ? bytes : undefined],
@@ -254,7 +276,8 @@ export function createC64Drive8(core, handle) {
       if (output) {
         outputRequests.set(logicalFile, output)
         lastOpen = {filename, logicalFile, mode: output.mode === 'create' ? 'write' : output.mode}
-      } else lastOpen = {filename, logicalFile, bytes: bytes.length}
+      } else if (direct) lastOpen = {filename, logicalFile, mode: 'buffer'}
+      else lastOpen = {filename, logicalFile, bytes: bytes.length}
       return
     }
     dosStatus(result === error ? failure : 60)
