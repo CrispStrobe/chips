@@ -235,25 +235,31 @@ export function openD64(input) {
   }
 }
 
-export function createD64(title = 'CRISPEMU', id = '01') {
+function resetDirectory(image, title, id) {
   if (typeof title !== 'string' || !/^[ -~]{1,16}$/.test(title))
     throw Error('Use 1–16 printable ASCII characters for the disk title')
-  if (typeof id !== 'string' || !/^[ -~]{2}$/.test(id))
-    throw Error('Use two printable ASCII characters for the disk ID')
-  const image = new Uint8Array(standardSize)
+  image.fill(0, bam, bam + 512)
   image.set([18, 1, 0x41, 0], bam)
   image.fill(0xa0, bam + 0x90, bam + 0xab)
   image.set(new TextEncoder().encode(title.toUpperCase()), bam + 0x90)
-  image.set(new TextEncoder().encode(id.toUpperCase()), bam + 0xa2)
+  image.set(id, bam + 0xa2)
   image.set([0xa0, 0x32, 0x41], bam + 0xa4)
   image.set([0, 0xff], bam + 256)
   for (let track = 1; track <= 35; track++) {
     image[bam + track * 4] = sectorsOnTrack(track)
-    for (let sector = 0; sector < sectorsOnTrack(track); sector++)
+    for (let sector = 0; sector < sectorsOnTrack(track); sector++) {
       image[bitmap(track, sector)] |= 1 << (sector & 7)
+    }
   }
   allocate(image, 18, 0)
   allocate(image, 18, 1)
+}
+
+export function createD64(title = 'CRISPEMU', id = '01') {
+  if (typeof id !== 'string' || !/^[ -~]{2}$/.test(id))
+    throw Error('Use two printable ASCII characters for the disk ID')
+  const image = new Uint8Array(standardSize)
+  resetDirectory(image, title, new TextEncoder().encode(id.toUpperCase()))
   return writableD64(image)
 }
 
@@ -400,8 +406,40 @@ function writableD64(image) {
     image = next
   }
 
+  function copyFiles(names, to) {
+    if (!Array.isArray(names) || names.length < 1 || names.length > 4)
+      throw Error('Choose one to four source files')
+    checkWritableName(to)
+    for (const name of names) checkWritableName(name)
+    const disk = openD64(image)
+    if (disk.hasFile(to)) return 63
+    const sources = names.map(name => disk.copySource(name))
+    if (sources.some(source => !source)) return 62
+    const [{type, bytes}] = sources
+    if (sources.length === 1) {
+      writeFile(to, bytes, 0x80 | type)
+      return 0
+    }
+    if (type === 2 || sources.some(source => source.type !== type)) return 64
+    const length = sources.reduce((sum, source) => sum + source.bytes.length, 0)
+    if (length > 664 * 254) throw Error('D64 disk is full')
+    const joined = new Uint8Array(length)
+    let offset = 0
+    for (const source of sources) {
+      joined.set(source.bytes, offset)
+      offset += source.bytes.length
+    }
+    writeFile(to, joined, 0x80 | type)
+    return 0
+  }
+
   return {
     snapshot() { return image.slice() },
+    clearDirectory(title) {
+      const next = image.slice()
+      resetDirectory(next, title, image.subarray(bam + 0xa2, bam + 0xa4))
+      image = next
+    },
     renameFile(from, to) {
       checkWritableName(from)
       checkWritableName(to)
@@ -424,16 +462,8 @@ function writableD64(image) {
       image = next
       return 0
     },
-    copyFile(from, to) {
-      checkWritableName(from)
-      checkWritableName(to)
-      const disk = openD64(image)
-      if (disk.hasFile(to)) return 63
-      const source = disk.copySource(from)
-      if (!source) return 62
-      writeFile(to, source.bytes, 0x80 | source.type)
-      return 0
-    },
+    copyFile(from, to) { return copyFiles([from], to) },
+    copyFiles,
     reclaimUnusedBlocks() {
       const used = claimedSectors(image)
       const next = image.slice()
