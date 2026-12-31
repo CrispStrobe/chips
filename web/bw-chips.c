@@ -180,7 +180,7 @@ typedef struct {
     int length, position, capacity;
     uint8_t logical, secondary;
     uint8_t name[17];
-    bool writing, failed, command;
+    bool writing, failed, command, direct;
 } bw_c64_stream_t;
 
 typedef struct {
@@ -813,6 +813,27 @@ API int bw_c64_open_writer(bw_t* h, const uint8_t* name, int length) {
 API int bw_c64_open_command(bw_t* h) {
     return bw_c64_finish_open(h, NULL, 0, 0, true, true);
 }
+API int bw_c64_open_buffer(bw_t* h) {
+    const uint8_t zeroes[256] = {0};
+    const int logical = h->sys.c64.ram[0xB8];
+    const int error = bw_c64_finish_open(h, zeroes, sizeof(zeroes), 0, false, false);
+    if (!error) bw_c64_stream(h, logical)->direct = true;
+    return error;
+}
+
+// Load or reposition an open direct-access buffer by its secondary address.
+API int bw_c64_buffer(bw_t* h, int secondary, const uint8_t* block, int position) {
+    if (h->is_cpc || position < 0 || position >= 256) return 30;
+    for (int i = 0; i < 10; i++) {
+        bw_c64_stream_t* stream = &h->streams[i];
+        if (!stream->data || !stream->direct || stream->secondary != secondary) continue;
+        if (block) memcpy(stream->data, block, 256);
+        stream->position = position;
+        return 0;
+    }
+    return 70;
+}
+
 API void bw_c64_dos_status(bw_t* h, const uint8_t* text, int length) {
     if (!h->is_cpc && text) bw_c64_set_dos_text(h, text, length);
 }

@@ -96,7 +96,8 @@ export function openD64(input) {
   const bytes = Uint8Array.from(input)
   const sectorBytes = offsets[tracks + 1]
   function sector(track, index) {
-    if (track < 1 || track > tracks || index >= sectorsOnTrack(track))
+    if (!Number.isInteger(track) || track < 1 || track > tracks ||
+        !Number.isInteger(index) || index < 0 || index >= sectorsOnTrack(track))
       throw Error('Invalid D64 sector ' + track + '/' + index)
     const address = offsets[track] + index * 256
     if (bytes.length > sectorBytes && bytes[sectorBytes + address / 256] !== 1)
@@ -193,6 +194,7 @@ export function openD64(input) {
   return {
     title,
     tracks,
+    readSector(track, index) { return sector(track, index).slice() },
     fileCount: files.length,
     entries: programs.map(({nameBytes, blocks}, i) => ({number: i + 1, name: diskName(nameBytes), blocks})),
     hasFile(name) {
