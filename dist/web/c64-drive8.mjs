@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import {copyD64, createD64, openD64, sequentialOutputRequest} from './d64.mjs'
+import {copyD64, createD64, openD64, dataOutputRequest} from './d64.mjs'
 export {D64_LIMIT} from './d64.mjs'
 
 // A C64 session owns this service for as long as it owns the WASM handle.
 // The host calls servicePending() after executing a slice.
 export function createC64Drive8(core, handle) {
   let c64Disk, writable, readOnlyImage, lastLoad, lastSave, lastOpen, lastDos
-  const outputModes = new Map()
+  const outputRequests = new Map()
   function withMedia(parts, apply) {
     const bytes = parts[0]
     if (!bytes?.length) return apply(0, 0)
@@ -37,7 +37,7 @@ export function createC64Drive8(core, handle) {
     const format = /^N(?:EW)?0?:([^,:]+)(?:,([^,:]+))?$/.exec(text)
     if (/^(?:I(?:NITIALIZE)?0?|UJ)$/.test(text)) {
       core._bw_c64_dos_data_files(handle, 1)
-      outputModes.clear()
+      outputRequests.clear()
       code = text === 'UJ' ? 73 : 0
     } else if (rename || copy || scratch || format || validate) {
       if (!writable) code = 26
@@ -191,7 +191,7 @@ export function createC64Drive8(core, handle) {
       detail = 'Use a sequential data channel on drive 8'
     } else {
       try {
-        output = sequentialOutputRequest(filename)
+        output = dataOutputRequest(filename)
         if (output && !writable) {
           error = 7
           detail = 'Mounted image is read-only'
@@ -203,18 +203,21 @@ export function createC64Drive8(core, handle) {
               detail = 'File already exists'
               failure = 63
             }
-          } else c64Disk.readSequentialForUpdate(output.name)
+          } else c64Disk.readDataForUpdate(output.name, output.type)
         } else {
-          bytes = c64Disk.readSequential(filename)
+          bytes = c64Disk.readDataFile(filename)
           if (!bytes) {
             error = 4
-            detail = 'Sequential file not found'
+            detail = 'Data file not found'
             failure = 62
           }
         }
       } catch (cause) {
         error = 4
         detail = cause.message
+        if (detail === 'File type mismatch') failure = 64
+        if (detail === 'File is locked') failure = 26
+        if (detail === 'Choose an existing closed file') failure = 62
       }
     }
     let result
@@ -234,7 +237,7 @@ export function createC64Drive8(core, handle) {
     if (!result) {
       dosStatus(0)
       if (output) {
-        outputModes.set(logicalFile, output.mode)
+        outputRequests.set(logicalFile, output)
         lastOpen = {filename, logicalFile, mode: output.mode === 'create' ? 'write' : output.mode}
       } else lastOpen = {filename, logicalFile, bytes: bytes.length}
       return
@@ -246,8 +249,8 @@ export function createC64Drive8(core, handle) {
 
   function finishDriveClose() {
     const logicalFile = core._bw_c64_close_pending(handle)
-    const mode = outputModes.get(logicalFile)
-    outputModes.delete(logicalFile)
+    const {mode, type} = outputRequests.get(logicalFile)
+    outputRequests.delete(logicalFile)
     const nameAddress = core._bw_c64_close_name(handle) >>> 0
     const paddedName = core.HEAPU8.subarray(nameAddress, nameAddress + 17)
     const name = paddedName.subarray(0, paddedName.indexOf(0))
@@ -255,16 +258,16 @@ export function createC64Drive8(core, handle) {
     const sequence = (lastSave?.sequence ?? 0) + 1
     try {
       const length = core._bw_c64_close_size(handle)
-      if (length < 0) throw Error('Sequential file exceeded the output buffer')
+      if (length < 0) throw Error('Data file exceeded the output buffer')
       const dataAddress = core._bw_c64_close_data(handle) >>> 0
-      writable.saveSequential(name, core.HEAPU8.subarray(dataAddress, dataAddress + length), mode)
+      writable.saveDataFile(name, core.HEAPU8.subarray(dataAddress, dataAddress + length), mode, type)
       c64Disk = openD64(writable.snapshot())
-      lastSave = {filename, sequence, bytes: length, type: 'SEQ'}
+      lastSave = {filename, sequence, bytes: length, type}
       core._bw_c64_close_result(handle, 0)
       dosStatus(0)
     } catch (error) {
       dosStatus(/disk is full|directory is full/.test(error.message) ? 72 : 25)
-      lastSave = {filename, sequence, error: error.message, type: 'SEQ'}
+      lastSave = {filename, sequence, error: error.message, type}
       core._bw_c64_close_result(handle, 5)
     }
   }
@@ -273,7 +276,7 @@ export function createC64Drive8(core, handle) {
     writable = writer
     readOnlyImage = input?.slice()
     lastLoad = lastSave = lastOpen = lastDos = undefined
-    outputModes.clear()
+    outputRequests.clear()
     core._bw_c64_drive8_load(handle, c64Disk ? 1 : 0)
   }
   return {
