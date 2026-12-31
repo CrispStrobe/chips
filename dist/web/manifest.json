@@ -6,12 +6,12 @@
     "commit": "7ef8776f637a6424ac615da64de6b968b06de791",
     "license": "Zlib"
   },
-  "build_date": "2026-12-31T06:48:23+00:00",
+  "build_date": "2026-12-31T07:04:57+00:00",
   "emcc_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.2-git",
   "source": {
     "repo": "https://github.com/CrispStrobe/chips",
     "branch": "bw-web",
-    "commit": "f43b4b4477b5bbda9a2937c7a536e8c4a0ddf561",
+    "commit": "0e518bd32a0564e3a7bc943beddd3def08b2febd",
     "build": "web/build.sh"
   },
   "files": {
@@ -32,12 +32,12 @@
       "size": 6948
     },
     "d64.mjs": {
-      "sha256": "d9184dc6a2191d27424506d1a05456630adb559580d01269c96ead48f8c99c20",
-      "size": 18022
+      "sha256": "f28d7afbe07f6d52bf2716fa8848baf3e7660b5346e0cba178528218fbcf4508",
+      "size": 18217
     },
     "c64-drive8.mjs": {
-      "sha256": "5382a5cddb42d3a3f24fc364a0e087854abf10dfa7b842961ab18a49959c4478",
-      "size": 12568
+      "sha256": "2c361799bbbecef934b98077f9423bf193c274802cff94d4b4da32e84c49ca16",
+      "size": 12963
     },
     "cpc-drive.mjs": {
       "sha256": "fc60160c6a05e76532138e9f16e10c630f569aee768caf17f67907e41e2915f7",

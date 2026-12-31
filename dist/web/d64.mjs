@@ -363,6 +363,9 @@ function writableD64(image) {
       directorySector = next[base + 1]
     }
     if (existing) {
+      const flags = next[existing + 2]
+      if (flags & 0x40) throw Error('File is locked')
+      if ((flags & 0x8f) !== type) throw Error('File type mismatch')
       slot = existing
       releaseChain(next, slot)
     }
@@ -443,12 +446,12 @@ function writableD64(image) {
       image = next
       return count
     },
-    savePrg(name, program) {
+    savePrg(name, program, {replace = false} = {}) {
       if (!(program instanceof Uint8Array) || program.length < 3 || program.length > 65537)
         throw Error('Invalid PRG length')
       const address = program[0] | program[1] << 8
       if (address + program.length - 2 > 65536) throw Error('PRG exceeds C64 memory')
-      writeFile(name, program, 0x82)
+      writeFile(name, program, 0x82, replace)
     },
     saveSequential(name, bytes, mode = 'create') {
       if (mode === 'create') {
