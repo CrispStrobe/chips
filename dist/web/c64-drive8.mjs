@@ -18,41 +18,58 @@ export function createC64Drive8(core, handle) {
     } finally { core._free(pointer) }
   }
   const dosMessages = {
-    0: 'OK', 23: 'READ ERROR', 25: 'WRITE ERROR', 26: 'WRITE PROTECT ON',
+    0: 'OK', 1: 'FILES SCRATCHED', 23: 'READ ERROR', 25: 'WRITE ERROR', 26: 'WRITE PROTECT ON',
     30: 'SYNTAX ERROR', 60: 'WRITE FILE OPEN', 62: 'FILE NOT FOUND',
     63: 'FILE EXISTS', 72: 'DISK FULL', 73: 'CRISPEMU DRIVE'
   }
-  function dosStatus(code) {
-    const bytes = new TextEncoder().encode(String(code).padStart(2, '0') + ',' + dosMessages[code] + ',00,00\r')
+  function dosStatus(code, track = 0) {
+    const bytes = new TextEncoder().encode(String(code).padStart(2, '0') + ',' + dosMessages[code] + ',' +
+      String(track).padStart(2, '0') + ',00\r')
     withMedia([bytes], (ptr, size) => core._bw_c64_dos_status(handle, ptr, size))
   }
   function dosCommand(command) {
-    let code = 30, changed = false
+    let code = 30, track = 0, operation
     const text = command.trim()
+    const rename = /^R(?:ENAME)?0?:([^=]+)=([^=]+)$/.exec(text)
+    const copy = /^C(?:OPY)?0?:([^=,:]+)=(?:0:)?([^=,:]+)$/.exec(text)
+    const scratch = /^S(?:CRATCH)?0?:([^,:]+)$/.exec(text)
+    const format = /^N(?:EW)?0?:([^,:]+),([^,:]+)$/.exec(text)
     if (/^(?:I(?:NITIALIZE)?0?|UJ)$/.test(text)) {
       core._bw_c64_dos_data_files(handle, 1)
       outputModes.clear()
       code = text === 'UJ' ? 73 : 0
-    } else {
-      const match = /^R(?:ENAME)?0?:([^=]+)=([^=]+)$/.exec(text)
-      if (match) {
-        if (!writable) code = 26
-        else if (core._bw_c64_dos_data_files(handle, 0)) code = 60
-        else {
-          const [, to, from] = match
-          const nameBytes = value => Uint8Array.from(value, char => char.charCodeAt(0))
-          try { code = writable.renameFile(nameBytes(from), nameBytes(to)) } catch { code = 30 }
-          if (code === 0) {
-            c64Disk = openD64(writable.snapshot())
-            lastSave = {filename: to, sequence: (lastSave?.sequence ?? 0) + 1, type: 'RENAME'}
-            changed = true
+    } else if (rename || copy || scratch || format) {
+      if (!writable) code = 26
+      else if (core._bw_c64_dos_data_files(handle, 0)) code = 60
+      else {
+        const nameBytes = value => Uint8Array.from(value, char => char.charCodeAt(0))
+        try {
+          if (rename || copy) {
+            const [, to, from] = rename || copy
+            code = rename ? writable.renameFile(nameBytes(from), nameBytes(to)) :
+              writable.copyFile(nameBytes(from), nameBytes(to))
+            if (code === 0) operation = {filename: to, type: rename ? 'RENAME' : 'COPY'}
+          } else if (scratch) {
+            track = writable.scratchFiles(nameBytes(scratch[1]))
+            code = 1
+            if (track) operation = {filename: scratch[1], type: 'SCRATCH'}
+          } else {
+            writable = createD64(format[1], format[2])
+            code = 0
+            operation = {filename: format[1], type: 'FORMAT'}
           }
+        } catch (error) {
+          code = /disk is full|directory is full/.test(error.message) ? 72 : 30
         }
       }
     }
-    dosStatus(code)
-    lastDos = {command, code, message: dosMessages[code]}
-    return changed
+    if (operation) {
+      c64Disk = openD64(writable.snapshot())
+      lastSave = {...operation, sequence: (lastSave?.sequence ?? 0) + 1}
+    }
+    dosStatus(code, track)
+    lastDos = {command, code, message: dosMessages[code], ...(track ? {track} : {})}
+    return Boolean(operation)
   }
   function finishDosWrite() {
     try {
