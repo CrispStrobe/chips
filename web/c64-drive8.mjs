@@ -31,10 +31,10 @@ export function createC64Drive8(core, handle) {
     let code = 30, track = 0, operation
     const text = command.trim()
     const rename = /^R(?:ENAME)?0?:([^=]+)=([^=]+)$/.exec(text)
-    const copy = /^C(?:OPY)?0?:([^=,:]+)=(?:0:)?([^=,:]+)$/.exec(text)
+    const copy = /^C(?:OPY)?0?:([^=,:]+)=((?:0:)?[^=,:]+(?:,(?:0:)?[^=,:]+){0,3})$/.exec(text)
     const scratch = /^S(?:CRATCH)?0?:([^,:]+(?:,(?:0:)?[^,:]+)*)$/.exec(text)
     const validate = /^V(?:ALIDATE)?0?$/.test(text)
-    const format = /^N(?:EW)?0?:([^,:]+),([^,:]+)$/.exec(text)
+    const format = /^N(?:EW)?0?:([^,:]+)(?:,([^,:]+))?$/.exec(text)
     if (/^(?:I(?:NITIALIZE)?0?|UJ)$/.test(text)) {
       core._bw_c64_dos_data_files(handle, 1)
       outputModes.clear()
@@ -44,15 +44,15 @@ export function createC64Drive8(core, handle) {
       else if (core._bw_c64_dos_data_files(handle, 0)) code = 60
       else {
         const nameBytes = value => Uint8Array.from(value, char => char.charCodeAt(0))
+        const names = value => value.split(',').map(name => nameBytes(name.replace(/^0:/, '')))
         try {
           if (rename || copy) {
             const [, to, from] = rename || copy
             code = rename ? writable.renameFile(nameBytes(from), nameBytes(to)) :
-              writable.copyFile(nameBytes(from), nameBytes(to))
+              writable.copyFiles(names(from), nameBytes(to))
             if (code === 0) operation = {filename: to, type: rename ? 'RENAME' : 'COPY'}
           } else if (scratch) {
-            const patterns = scratch[1].split(',').map(pattern => nameBytes(pattern.replace(/^0:/, '')))
-            track = writable.scratchFiles(...patterns)
+            track = writable.scratchFiles(...names(scratch[1]))
             code = 1
             if (track) operation = {filename: scratch[1], type: 'SCRATCH'}
           } else if (validate) {
@@ -60,7 +60,8 @@ export function createC64Drive8(core, handle) {
             code = 0
             if (reclaimed) operation = {filename: c64Disk.title, type: 'VALIDATE', blocks: reclaimed}
           } else {
-            writable = createD64(format[1], format[2])
+            if (format[2] === undefined) writable.clearDirectory(format[1])
+            else writable = createD64(format[1], format[2])
             code = 0
             operation = {filename: format[1], type: 'FORMAT'}
           }
