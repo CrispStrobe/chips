@@ -374,6 +374,32 @@ function writableD64(image) {
 
   return {
     snapshot() { return image.slice() },
+    renameFile(from, to) {
+      checkWritableName(from)
+      checkWritableName(to)
+      let found
+      for (let sector = 1; sector;) {
+        const base = bam + sector * 256
+        for (let off = base; off < base + 256; off += 32) {
+          const flags = image[off + 2]
+          if (!flags) continue
+          const name = stripPadding(image.subarray(off + 5, off + 21))
+          if (sameName(name, to)) return 63
+          if (sameName(name, from)) {
+            if (found || (flags & 0x80) === 0) return 60
+            if (flags & 0x40) return 26
+            found = off
+          }
+        }
+        sector = image[base + 1]
+      }
+      if (!found) return 62
+      const next = image.slice()
+      next.fill(0xa0, found + 5, found + 21)
+      next.set(to, found + 5)
+      image = next
+      return 0
+    },
     savePrg(name, program) {
       if (!(program instanceof Uint8Array) || program.length < 3 || program.length > 65537)
         throw Error('Invalid PRG length')

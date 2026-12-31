@@ -125,3 +125,4 @@ C64 sequential output is buffered until KERNAL CLOSE.
 The D64 reader/writer and drive 8 host service originally shipped in CrispEmu.
 These JavaScript modules use MPL-2.0. See LICENSE-MPL-2.0.
 The shared CPC DSK host adapter also uses MPL-2.0.
+The C64 drive 8 host service also supports the DOS command and status channel.
