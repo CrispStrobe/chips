@@ -7,6 +7,12 @@ export {D64_LIMIT} from './d64.mjs'
 export function createC64Drive8(core, handle) {
   let c64Disk, writable, readOnlyImage, lastLoad, lastSave, lastOpen, lastDos
   const outputRequests = new Map()
+  function outputNameInUse(name) {
+    for (const {name: openName} of outputRequests.values()) {
+      if (openName.length === name.length && openName.every((byte, i) => byte === name[i])) return true
+    }
+    return false
+  }
   function withMedia(parts, apply) {
     const bytes = parts[0]
     if (!bytes?.length) return apply(0, 0)
@@ -147,6 +153,10 @@ export function createC64Drive8(core, handle) {
         failure = 26
         throw Error('Mounted image is read-only')
       }
+      if (outputNameInUse(name)) {
+        failure = 60
+        throw Error('Write file open')
+      }
       const ramStart = core._bw_ram_ptr(handle)
       const zp = core._bw_cpu_reg(handle, 3)
       const start = peek(zp) | peek((zp + 1) & 255) << 8
@@ -196,6 +206,10 @@ export function createC64Drive8(core, handle) {
           error = 7
           detail = 'Mounted image is read-only'
           failure = 26
+        } else if (output && outputNameInUse(output.name)) {
+          error = 7
+          detail = 'Write file open'
+          failure = 60
         } else if (output) {
           if (output.mode === 'create') {
             if (c64Disk.hasFile(output.name)) {

@@ -60,7 +60,7 @@ function checkWritableName(name) {
 const streamTypes = {S: 'SEQ', P: 'PRG', U: 'USR'}
 
 export function dataOutputRequest(request) {
-  const match = /^(?:(@0:)|0:)?([^,:]+), *(?:(?:(S(?:EQ)?|U(?:SR)?) *, *)?(A)|(S(?:EQ)?|U(?:SR)?) *, *W(?:RITE)?) *$/.exec(request)
+  const match = /^(?:(@0:)|0:)?([^,:]+), *(?:(?:(S(?:EQ)?|P(?:RG)?|U(?:SR)?) *, *)?(A)|(S(?:EQ)?|P(?:RG)?|U(?:SR)?) *, *W(?:RITE)?) *$/.exec(request)
   if (!match) return undefined
   const [, replace, filename, appendType, append, writeType] = match
   if (replace && append) throw Error('Choose append or replacement')
@@ -450,24 +450,32 @@ function writableD64(image) {
     return 0
   }
 
+  function savePrg(name, program, {replace = false} = {}) {
+    if (!(program instanceof Uint8Array) || program.length < 3 || program.length > 65537)
+      throw Error('Invalid PRG length')
+    const address = program[0] | program[1] << 8
+    if (address + program.length - 2 > 65536) throw Error('PRG exceeds C64 memory')
+    writeFile(name, program, 0x82, replace)
+  }
+
   function saveDataFile(name, bytes, mode, type) {
-    const flags = type === 'SEQ' ? 0x81 : type === 'USR' ? 0x83 : 0
-    if (!flags) throw Error('Choose SEQ or USR output')
-    if (mode === 'create') {
-      writeFile(name, bytes, flags)
-      return
-    }
-    if (mode !== 'append' && mode !== 'replace') throw Error('Unknown sequential write mode')
+    const kind = directoryTypes.indexOf(type)
+    if (kind < 1 || kind > 3) throw Error('Choose SEQ, PRG or USR output')
+    if (!['create', 'append', 'replace'].includes(mode)) throw Error('Unknown sequential write mode')
     if (!(bytes instanceof Uint8Array)) throw Error('Invalid D64 file contents')
-    const previous = openD64(image).readDataForUpdate(name, type)
-    if (mode === 'append') {
-      if (previous.length + bytes.length > 664 * 254) throw Error('D64 disk is full')
-      const combined = new Uint8Array(previous.length + bytes.length)
-      combined.set(previous)
-      combined.set(bytes, previous.length)
-      bytes = combined
+    const replace = mode !== 'create'
+    if (replace) {
+      const previous = openD64(image).readDataForUpdate(name, type)
+      if (mode === 'append') {
+        if (previous.length + bytes.length > 664 * 254) throw Error('D64 disk is full')
+        const combined = new Uint8Array(previous.length + bytes.length)
+        combined.set(previous)
+        combined.set(bytes, previous.length)
+        bytes = combined
+      }
     }
-    writeFile(name, bytes, flags, true)
+    if (type === 'PRG') savePrg(name, bytes, {replace})
+    else writeFile(name, bytes, 0x80 | kind, replace)
   }
 
   return {
@@ -534,13 +542,7 @@ function writableD64(image) {
       image = next
       return count
     },
-    savePrg(name, program, {replace = false} = {}) {
-      if (!(program instanceof Uint8Array) || program.length < 3 || program.length > 65537)
-        throw Error('Invalid PRG length')
-      const address = program[0] | program[1] << 8
-      if (address + program.length - 2 > 65536) throw Error('PRG exceeds C64 memory')
-      writeFile(name, program, 0x82, replace)
-    },
+    savePrg,
     saveDataFile,
     saveSequential(name, bytes, mode = 'create') { saveDataFile(name, bytes, mode, 'SEQ') }
   }
