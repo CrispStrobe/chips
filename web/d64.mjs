@@ -210,6 +210,13 @@ export function openD64(input) {
       if (prg.length < 3) throw Error('D64 PRG has no load address or payload')
       return prg
     },
+    copySource(name) {
+      const file = files.find(({nameBytes}) => sameName(nameBytes, name))
+      if (!file) return undefined
+      if (!(file.flags & 0x80) || !['PRG', 'SEQ', 'USR'].includes(file.type))
+        throw Error('Copy requires a closed PRG, SEQ or USR file')
+      return {type: file.flags & 7, bytes: readFile(file)}
+    },
     readSequentialForUpdate(name) {
       const matching = files.filter(({nameBytes}) => sameName(nameBytes, name))
       if (matching.length !== 1 || (matching[0].flags & 0x8f) !== 0x81)
@@ -228,14 +235,17 @@ export function openD64(input) {
   }
 }
 
-export function createD64(title = 'CRISPEMU') {
+export function createD64(title = 'CRISPEMU', id = '01') {
   if (typeof title !== 'string' || !/^[ -~]{1,16}$/.test(title))
     throw Error('Use 1–16 printable ASCII characters for the disk title')
+  if (typeof id !== 'string' || !/^[ -~]{2}$/.test(id))
+    throw Error('Use two printable ASCII characters for the disk ID')
   const image = new Uint8Array(standardSize)
   image.set([18, 1, 0x41, 0], bam)
   image.fill(0xa0, bam + 0x90, bam + 0xab)
   image.set(new TextEncoder().encode(title.toUpperCase()), bam + 0x90)
-  image.set([0x30, 0x31, 0xa0, 0x32, 0x41], bam + 0xa2)
+  image.set(new TextEncoder().encode(id.toUpperCase()), bam + 0xa2)
+  image.set([0xa0, 0x32, 0x41], bam + 0xa4)
   image.set([0, 0xff], bam + 256)
   for (let track = 1; track <= 35; track++) {
     image[bam + track * 4] = sectorsOnTrack(track)
@@ -298,6 +308,26 @@ export function copyD64(input) {
   return writableD64(image)
 }
 
+// These helpers operate on owned, validated images.
+function *directorySlots(bytes) {
+  for (let sector = 1; sector;) {
+    const base = bam + sector * 256
+    for (let slot = base; slot < base + 256; slot += 32) yield slot
+    sector = bytes[base + 1]
+  }
+}
+
+function releaseChain(bytes, slot) {
+  let track = bytes[slot + 3], sector = bytes[slot + 4]
+  while (track) {
+    const base = offsets[track] + sector * 256
+    bytes[bam + track * 4]++
+    bytes[bitmap(track, sector)] |= 1 << (sector & 7)
+    track = bytes[base]
+    sector = bytes[base + 1]
+  }
+}
+
 function writableD64(image) {
   function writeFile(name, bytes, type, replace = false) {
     checkWritableName(name)
@@ -334,16 +364,7 @@ function writableD64(image) {
     }
     if (existing) {
       slot = existing
-      let track = next[slot + 3], sector = next[slot + 4]
-      // The writer only accepts owned or validated images. Release the old
-      // chain on the candidate image so allocation can reuse its sectors.
-      while (track) {
-        const base = offsets[track] + sector * 256
-        next[bam + track * 4]++
-        next[bitmap(track, sector)] |= 1 << (sector & 7)
-        track = next[base]
-        sector = next[base + 1]
-      }
+      releaseChain(next, slot)
     }
     const blocks = []
     const needed = Math.max(1, Math.ceil(bytes.length / 254))
@@ -378,20 +399,16 @@ function writableD64(image) {
       checkWritableName(from)
       checkWritableName(to)
       let found
-      for (let sector = 1; sector;) {
-        const base = bam + sector * 256
-        for (let off = base; off < base + 256; off += 32) {
-          const flags = image[off + 2]
-          if (!flags) continue
-          const name = stripPadding(image.subarray(off + 5, off + 21))
-          if (sameName(name, to)) return 63
-          if (sameName(name, from)) {
-            if (found || (flags & 0x80) === 0) return 60
-            if (flags & 0x40) return 26
-            found = off
-          }
+      for (const slot of directorySlots(image)) {
+        const flags = image[slot + 2]
+        if (!flags) continue
+        const name = stripPadding(image.subarray(slot + 5, slot + 21))
+        if (sameName(name, to)) return 63
+        if (sameName(name, from)) {
+          if (found || (flags & 0x80) === 0) return 60
+          if (flags & 0x40) return 26
+          found = slot
         }
-        sector = image[base + 1]
       }
       if (!found) return 62
       const next = image.slice()
@@ -399,6 +416,32 @@ function writableD64(image) {
       next.set(to, found + 5)
       image = next
       return 0
+    },
+    copyFile(from, to) {
+      checkWritableName(from)
+      checkWritableName(to)
+      const disk = openD64(image)
+      if (disk.hasFile(to)) return 63
+      const source = disk.copySource(from)
+      if (!source) return 62
+      writeFile(to, source.bytes, 0x80 | source.type)
+      return 0
+    },
+    scratchFiles(pattern) {
+      if (!(pattern instanceof Uint8Array) || !pattern.length) throw Error('Choose a scratch pattern')
+      const next = image.slice()
+      let count = 0
+      for (const slot of directorySlots(next)) {
+        const flags = next[slot + 2]
+        if (!(flags & 0x80) || (flags & 0x40)) continue
+        const name = stripPadding(next.subarray(slot + 5, slot + 21))
+        if (!matches(name, pattern)) continue
+        releaseChain(next, slot)
+        next[slot + 2] = 0
+        count++
+      }
+      image = next
+      return count
     },
     savePrg(name, program) {
       if (!(program instanceof Uint8Array) || program.length < 3 || program.length > 65537)
