@@ -180,7 +180,7 @@ typedef struct {
     int length, position, capacity;
     uint8_t logical, secondary;
     uint8_t name[17];
-    bool writing, failed;
+    bool writing, failed, command;
 } bw_c64_stream_t;
 
 typedef struct {
@@ -200,7 +200,9 @@ typedef struct {
     bool load_pending;
     bool save_pending;
     bool open_pending;
-    uint8_t input_file, output_file, closing_file;
+    uint8_t input_file, output_file, closing_file, dos_file;
+    uint8_t dos_text[64];
+    int dos_length, dos_position;
     bw_c64_stream_t streams[10];
     // audio ring (linear, drained by JS)
     int audio_count;
@@ -307,6 +309,25 @@ static bool bw_c64_stream_write(bw_c64_stream_t* stream, uint8_t byte) {
     stream->data[stream->length++] = byte;
     return true;
 }
+static void bw_c64_set_dos_text(bw_t* h, const uint8_t* text, int length) {
+    if (length <= 0 || length > (int)sizeof(h->dos_text)) return;
+    memcpy(h->dos_text, text, (size_t)length);
+    h->dos_length = length;
+    h->dos_position = 0;
+}
+static void bw_c64_dos_ready(bw_t* h) {
+    static const char message[] = "73,CRISPEMU DRIVE,00,00\r";
+    bw_c64_set_dos_text(h, (const uint8_t*)message, (int)sizeof(message) - 1);
+}
+static uint8_t bw_c64_read_status(bw_t* h) {
+    if (h->dos_position >= h->dos_length) {
+        static const char ok[] = "00,OK,00,00\r";
+        bw_c64_set_dos_text(h, (const uint8_t*)ok, (int)sizeof(ok) - 1);
+    }
+    const uint8_t value = h->dos_text[h->dos_position++];
+    h->sys.c64.ram[BW_C64_STATUS] = h->dos_position == h->dos_length ? 0x40 : 0;
+    return value;
+}
 static void bw_c64_stream_entry(bw_t* h, int pc) {
     c64_t* s = &h->sys.c64;
     uint8_t* ram = s->ram;
@@ -320,7 +341,7 @@ static void bw_c64_stream_entry(bw_t* h, int pc) {
             break;
         case 0xF291:  // CLOSE
             stream = bw_c64_stream(h, s->cpu.A);
-            if (stream && stream->writing) {
+            if (stream && stream->writing && !stream->command) {
                 h->closing_file = stream->logical;
                 h->stopped = true;
             } else if (stream) {
@@ -330,7 +351,7 @@ static void bw_c64_stream_entry(bw_t* h, int pc) {
             break;
         case 0xF20E:  // CHKIN
             stream = bw_c64_stream(h, s->cpu.X);
-            if (stream && stream->writing) bw_c64_io_return(s, 6, true);
+            if (stream && stream->writing && !stream->command) bw_c64_io_return(s, 6, true);
             else if (stream) {
                 h->input_file = s->cpu.X;
                 ram[BW_C64_INPUT] = 8;
@@ -352,15 +373,26 @@ static void bw_c64_stream_entry(bw_t* h, int pc) {
             stream = ram[BW_C64_OUTPUT] == 8 ? bw_c64_stream(h, h->output_file) : NULL;
             if (stream) {
                 const uint8_t byte = s->cpu.A;
-                const bool written = bw_c64_stream_write(stream, byte);
-                ram[BW_C64_STATUS] = written ? 0 : 1;
-                bw_c64_io_return(s, byte, !written);
+                if (stream->command && byte == 13) {
+                    h->dos_file = stream->logical;
+                    h->stopped = true;
+                } else if (stream->command) {
+                    if (stream->length < stream->capacity) stream->data[stream->length++] = byte;
+                    else stream->failed = true;
+                    bw_c64_io_return(s, byte, false);
+                } else {
+                    const bool written = bw_c64_stream_write(stream, byte);
+                    ram[BW_C64_STATUS] = written ? 0 : 1;
+                    bw_c64_io_return(s, byte, !written);
+                }
             }
             break;
         case 0xF157:  // CHRIN
         case 0xF13E:  // GETIN
             stream = ram[BW_C64_INPUT] == 8 ? bw_c64_stream(h, h->input_file) : NULL;
-            if (stream) {
+            if (stream && stream->command) {
+                bw_c64_io_return(s, bw_c64_read_status(h), false);
+            } else if (stream) {
                 const int value = stream->position < stream->length ? stream->data[stream->position++] : 0;
                 ram[BW_C64_STATUS] = stream->position == stream->length ? 0x40 : 0;
                 bw_c64_io_return(s, value, false);
@@ -517,7 +549,8 @@ API void bw_destroy(bw_t* h) {
 API void bw_reset(bw_t* h) {
     bw_c64_clear_streams(h);
     h->load_pending = h->save_pending = h->open_pending = false;
-    h->closing_file = 0;
+    h->closing_file = h->dos_file = 0;
+    if (h->drive8_load) bw_c64_dos_ready(h);
     h->in_op_boundary = false;
     if (h->is_cpc) cpc_reset(&h->sys.cpc); else c64_reset(&h->sys.c64);
 }
@@ -525,7 +558,7 @@ API void bw_reset(bw_t* h) {
 API int bw_machine(bw_t* h) { return h->machine; }
 
 API uint32_t bw_exec(bw_t* h, uint32_t micro_seconds) {
-    if (h->load_pending || h->save_pending || h->open_pending || h->closing_file) return 0;
+    if (h->load_pending || h->save_pending || h->open_pending || h->closing_file || h->dos_file) return 0;
     h->stopped = false;
     const uint32_t ticks = h->is_cpc ? cpc_exec(&h->sys.cpc, micro_seconds) : c64_exec(&h->sys.c64, micro_seconds);
     const chips_debug_t* dbg = h->is_cpc ? &h->sys.cpc.debug : &h->sys.c64.debug;
@@ -643,9 +676,10 @@ API int bw_quickload(bw_t* h, const uint8_t* data, int size, int start) {
 /* Host service for C64 KERNAL LOAD, VERIFY and SAVE. The guest still
    executes its own JSR and pulls its own return address with the RTS below. */
 API void bw_c64_drive8_load(bw_t* h, int enable) {
-    if (h->is_cpc || h->load_pending || h->save_pending || h->open_pending || h->closing_file) return;
+    if (h->is_cpc || h->load_pending || h->save_pending || h->open_pending || h->closing_file || h->dos_file) return;
     bw_c64_clear_streams(h);
     h->drive8_load = enable != 0;
+    if (enable) bw_c64_dos_ready(h);
     bw_update_debug_hook(h);
 }
 API int bw_c64_load_pending(bw_t* h) { return h->load_pending ? 1 : 0; }
@@ -692,7 +726,7 @@ API void bw_c64_save_result(bw_t* h, int error) {
 }
 
 API int bw_c64_open_pending(bw_t* h) { return h->open_pending ? 1 : 0; }
-static int bw_c64_finish_open(bw_t* h, const uint8_t* data, int length, int error, bool writing) {
+static int bw_c64_finish_open(bw_t* h, const uint8_t* data, int length, int error, bool writing, bool command) {
     if (!h->open_pending || h->is_cpc) return 5;
     c64_t* s = &h->sys.c64;
     uint8_t* ram = s->ram;
@@ -715,17 +749,18 @@ static int bw_c64_finish_open(bw_t* h, const uint8_t* data, int length, int erro
         }
     }
     if (!error && (!stream || length < 0 || length > 206114 || (length && !data) ||
-        (writing && (length < 1 || length > 16)))) error = 5;
+        (writing && !command && (length < 1 || length > 16)))) error = 5;
     if (!error) {
-        const int capacity = writing ? 256 : length ? length : 1;
+        const int capacity = command ? 64 : writing ? 256 : length ? length : 1;
         stream->data = malloc((size_t)capacity);
         if (!stream->data) error = 5;
         else stream->capacity = capacity;
     }
     if (!error) {
         if (writing) {
-            memcpy(stream->name, data, (size_t)length);
+            if (length) memcpy(stream->name, data, (size_t)length);
             stream->writing = true;
+            stream->command = command;
         } else {
             if (length) memcpy(stream->data, data, (size_t)length);
             stream->length = length;
@@ -744,10 +779,46 @@ static int bw_c64_finish_open(bw_t* h, const uint8_t* data, int length, int erro
 }
 
 API int bw_c64_open_result(bw_t* h, const uint8_t* data, int length, int error) {
-    return bw_c64_finish_open(h, data, length, error, false);
+    return bw_c64_finish_open(h, data, length, error, false, false);
 }
 API int bw_c64_open_writer(bw_t* h, const uint8_t* name, int length) {
-    return bw_c64_finish_open(h, name, length, 0, true);
+    return bw_c64_finish_open(h, name, length, 0, true, false);
+}
+API int bw_c64_open_command(bw_t* h) {
+    return bw_c64_finish_open(h, NULL, 0, 0, true, true);
+}
+API void bw_c64_dos_status(bw_t* h, const uint8_t* text, int length) {
+    if (!h->is_cpc && text) bw_c64_set_dos_text(h, text, length);
+}
+API int bw_c64_dos_pending(bw_t* h) { return h->dos_file; }
+API const uint8_t* bw_c64_dos_command(bw_t* h) {
+    bw_c64_stream_t* stream = h->dos_file ? bw_c64_stream(h, h->dos_file) : NULL;
+    return stream ? stream->data : NULL;
+}
+API int bw_c64_dos_size(bw_t* h) {
+    bw_c64_stream_t* stream = h->dos_file ? bw_c64_stream(h, h->dos_file) : NULL;
+    return stream && !stream->failed ? stream->length : -1;
+}
+API void bw_c64_dos_done(bw_t* h) {
+    bw_c64_stream_t* stream = h->dos_file ? bw_c64_stream(h, h->dos_file) : NULL;
+    if (!stream) return;
+    stream->length = 0;
+    stream->failed = false;
+    h->dos_file = 0;
+    h->sys.c64.ram[BW_C64_STATUS] = 0;
+    bw_c64_io_return(&h->sys.c64, 13, false);
+}
+API int bw_c64_dos_data_files(bw_t* h, int close) {
+    int count = 0;
+    if (h->is_cpc) return 0;
+    for (int i = 0; i < 10; i++) {
+        bw_c64_stream_t* stream = &h->streams[i];
+        if (stream->data && !stream->command) {
+            count++;
+            if (close) bw_c64_remove_stream(h, stream);
+        }
+    }
+    return count;
 }
 API int bw_c64_close_pending(bw_t* h) { return h->closing_file; }
 API const uint8_t* bw_c64_close_name(bw_t* h) {
