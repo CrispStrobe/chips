@@ -267,8 +267,12 @@ export function copyD64(input) {
     if (image[bam + track * 4] !== countFree(image, track)) throw Error('Inconsistent D64 free-sector count on track ' + track)
   }
 
-  // Check all sectors the directory and its files claim before trusting the BAM.
-  // Leave any extra allocated sectors alone.
+  // Leave extra allocations alone until the guest explicitly runs VALIDATE.
+  claimedSectors(image)
+  return writableD64(image)
+}
+
+function claimedSectors(image) {
   const used = new Set()
   function claim(track, sector) {
     if (track < 1 || track > 35 || sector >= sectorsOnTrack(track))
@@ -305,7 +309,7 @@ export function copyD64(input) {
     dirTrack = image[base]
     dirSector = image[base + 1]
   }
-  return writableD64(image)
+  return used
 }
 
 // These helpers operate on owned, validated images.
@@ -430,15 +434,32 @@ function writableD64(image) {
       writeFile(to, source.bytes, 0x80 | source.type)
       return 0
     },
-    scratchFiles(pattern) {
-      if (!(pattern instanceof Uint8Array) || !pattern.length) throw Error('Choose a scratch pattern')
+    reclaimUnusedBlocks() {
+      const used = claimedSectors(image)
+      const next = image.slice()
+      let reclaimed = 0
+      for (let track = 1; track <= 35; track++) {
+        for (let sector = 0; sector < sectorsOnTrack(track); sector++) {
+          const address = offsets[track] + sector * 256
+          if (used.has(address) || free(next, track, sector)) continue
+          next[bam + track * 4]++
+          next[bitmap(track, sector)] |= 1 << (sector & 7)
+          reclaimed++
+        }
+      }
+      if (reclaimed) image = next
+      return reclaimed
+    },
+    scratchFiles(...patterns) {
+      if (!patterns.length || patterns.some(pattern => !(pattern instanceof Uint8Array) || !pattern.length))
+        throw Error('Choose a scratch pattern')
       const next = image.slice()
       let count = 0
       for (const slot of directorySlots(next)) {
         const flags = next[slot + 2]
         if (!(flags & 0x80) || (flags & 0x40)) continue
         const name = stripPadding(next.subarray(slot + 5, slot + 21))
-        if (!matches(name, pattern)) continue
+        if (!patterns.some(pattern => matches(name, pattern))) continue
         releaseChain(next, slot)
         next[slot + 2] = 0
         count++
