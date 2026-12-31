@@ -32,13 +32,14 @@ export function createC64Drive8(core, handle) {
     const text = command.trim()
     const rename = /^R(?:ENAME)?0?:([^=]+)=([^=]+)$/.exec(text)
     const copy = /^C(?:OPY)?0?:([^=,:]+)=(?:0:)?([^=,:]+)$/.exec(text)
-    const scratch = /^S(?:CRATCH)?0?:([^,:]+)$/.exec(text)
+    const scratch = /^S(?:CRATCH)?0?:([^,:]+(?:,(?:0:)?[^,:]+)*)$/.exec(text)
+    const validate = /^V(?:ALIDATE)?0?$/.test(text)
     const format = /^N(?:EW)?0?:([^,:]+),([^,:]+)$/.exec(text)
     if (/^(?:I(?:NITIALIZE)?0?|UJ)$/.test(text)) {
       core._bw_c64_dos_data_files(handle, 1)
       outputModes.clear()
       code = text === 'UJ' ? 73 : 0
-    } else if (rename || copy || scratch || format) {
+    } else if (rename || copy || scratch || format || validate) {
       if (!writable) code = 26
       else if (core._bw_c64_dos_data_files(handle, 0)) code = 60
       else {
@@ -50,9 +51,14 @@ export function createC64Drive8(core, handle) {
               writable.copyFile(nameBytes(from), nameBytes(to))
             if (code === 0) operation = {filename: to, type: rename ? 'RENAME' : 'COPY'}
           } else if (scratch) {
-            track = writable.scratchFiles(nameBytes(scratch[1]))
+            const patterns = scratch[1].split(',').map(pattern => nameBytes(pattern.replace(/^0:/, '')))
+            track = writable.scratchFiles(...patterns)
             code = 1
             if (track) operation = {filename: scratch[1], type: 'SCRATCH'}
+          } else if (validate) {
+            const reclaimed = writable.reclaimUnusedBlocks()
+            code = 0
+            if (reclaimed) operation = {filename: c64Disk.title, type: 'VALIDATE', blocks: reclaimed}
           } else {
             writable = createD64(format[1], format[2])
             code = 0
